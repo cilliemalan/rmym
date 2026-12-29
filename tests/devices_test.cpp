@@ -138,13 +138,33 @@ TEST_F(ClintTest, HoldsTheTimerComparatorInHalvesOrWhole) {
 }
 
 // BEH-DEV-010, BEH-TIME-004.
-TEST_F(ClintTest, TimeFollowsTheHartAndCannotBeWritten) {
+TEST_F(ClintTest, TimeFollowsTheHartsClock) {
     mym::Clint clint;
     hart.clock = 1234;
     EXPECT_EQ(read(clint, 0xbff8, 8), 123u);
-    write(clint, 0xbff8, 999, 8);
-    EXPECT_EQ(read(clint, 0xbff8, 8), 123u) << "BEH-TIME-001";
     EXPECT_EQ(read(clint, 0xbffc, 4), 0u);
+}
+
+// BEH-DEV-010: a guest may set mtime, which then advances from there.
+TEST_F(ClintTest, TimeCanBeSetAndGoesOnAdvancing) {
+    mym::Clint clint;
+    hart.clock = 1234;
+    write(clint, 0xbff8, 5000, 8);
+    EXPECT_EQ(read(clint, 0xbff8, 8), 5000u);
+    hart.clock = 1300;
+    EXPECT_EQ(read(clint, 0xbff8, 8), 5007u);
+    write(clint, 0xbffc, 1, 4);
+    EXPECT_EQ(read(clint, 0xbff8, 8), (u64{1} << 32) + 5007);
+
+    // The timer deadline follows.
+    write(clint, 0xbff8, 100, 8);
+    write(clint, 0x4000, 103, 8);
+    EXPECT_EQ(hart.pending_interrupts() & mym::interrupt::mti, 0u);
+    EXPECT_EQ(hart.timer_deadline(), 1330u);
+    hart.clock = 1330;
+    EXPECT_NE(hart.pending_interrupts() & mym::interrupt::mti, 0u);
+    write(clint, 0xbff8, 0, 8); // setting time back takes the interrupt away
+    EXPECT_EQ(hart.pending_interrupts() & mym::interrupt::mti, 0u);
 }
 
 TEST_F(ClintTest, SoftwareInterruptBit) {

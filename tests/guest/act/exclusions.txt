@@ -1,0 +1,57 @@
+# riscv-arch-test (ACT4) tests that are run on mym but allowed to fail, and
+# the requirement that justifies each (VER-SUITE-003).
+#
+#   <test-name> <requirement-id> <reason>
+#
+# <test-name> is the ELF file name without `.elf`. run_arch_tests.py still
+# runs these tests; it reports an excluded test that passes so that the line
+# can be removed.
+#
+# A test stops at its first failed check. Each test below was also run with
+# its failure handler patched to continue, to confirm that the checks named
+# here are the only ones that fail.
+
+# The only failing checks are results of arithmetic under round-to-nearest,
+# ties to max magnitude (static `rmm`, or `dyn` with frm = 4), which the host
+# FPU does not provide: mym rounds ties to even. fflags are correct in every
+# one. 60 checks fail in the 31 F and D tests, and 3 in ZicsrF-00.
+D-fadd.d-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fadd.d-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fdiv.d-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fmsub.d-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fmsub.d-02 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fmul.d-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fmul.d-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fmul.d-02 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fmul.d-03 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fsub.d-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+D-fsub.d-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fadd.s-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fadd.s-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fadd.s-03 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fadd.s-04 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fdiv.s-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmadd.s-02 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmadd.s-04 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmadd.s-07 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmsub.s-07 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmul.s-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmul.s-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmul.s-02 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fmul.s-03 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fnmadd.s-07 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fnmsub.s-05 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fnmsub.s-06 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fsub.s-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fsub.s-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fsub.s-03 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+F-fsub.s-04 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
+ZicsrF-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even (cp_frm_reserved_static_rm frm5/6/7_rmm)
+
+# mie.MEIE (bit 11) is writable on mym, but milestone 1 has no PLIC, so
+# nothing can raise a machine external interrupt and the configuration says
+# MEI_INTR_IMPL: false. The Sail reference then makes mie.MEIE read-only zero.
+# Every failing check is a mie read after bit 11 was set. To be removed when
+# the PLIC arrives in milestone 2 and the configuration declares it.
+Sm_mcsr_access-00 BEH-DEV-020 mie.MEIE is writable before the PLIC exists (mie_csrrw1, mie_csrs_all)
+Sm_mcsr_walk-01 BEH-DEV-020 mie.MEIE is writable before the PLIC exists (mie_set_bit_11, then every mie_clr_bit_N)

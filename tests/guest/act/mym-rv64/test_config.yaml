@@ -1,0 +1,8 @@
+# ACT4 framework configuration for mym. The tools are looked up on PATH; see ../README.md.
+name: mym-rv64
+compiler_exe: clang # LLVM/Clang 22 with the RISC-V backend
+objdump_exe: llvm-objdump
+ref_model_exe: sail_riscv_sim # Sail RISC-V model 0.17.1
+udb_config: mym-rv64.yaml
+linker_script: link.ld
+dut_include_dir: . # directory containing rvmodel_macros.h and sail.json

@@ -148,7 +148,9 @@ public:
     u64 minstret_offset = 0;
     u64 mcycle_offset = 0;
 
-    /// CLINT state for this hart.
+    /// CLINT state for this hart. `mtime` is the clock in ticks plus this
+    /// offset, which a guest write to `mtime` changes.
+    u64 mtime_offset = 0;
     u64 mtimecmp = 0;
     bool msip = false;
     /// The level of the external interrupt line. Nothing drives it yet.
@@ -208,10 +210,13 @@ public:
     /// trap and returns false.
     bool check_landing_pad();
 
-    u64 mtime() const noexcept { return clock / instructions_per_tick_; }
+    u64 mtime() const noexcept { return clock / instructions_per_tick_ + mtime_offset; }
 
-    /// The value of `clock` at which the timer interrupt becomes pending, or
-    /// UINT64_MAX if that is never.
+    /// Sets what mtime reads now. It goes on advancing with the clock.
+    void set_mtime(u64 value) noexcept { mtime_offset = value - clock / instructions_per_tick_; }
+
+    /// The value of `clock` at which the timer interrupt becomes pending: 0
+    /// if it already is, UINT64_MAX if that is never.
     u64 timer_deadline() const noexcept;
 
     /// Moves guest time forward to `clock_value` without retiring anything.

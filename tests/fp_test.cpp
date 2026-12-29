@@ -374,7 +374,9 @@ TEST(FloatingPoint, LeavesTheCallersEnvironmentAlone) {
     m.hart.f[f2] = bits(3.0);
 
     std::feclearexcept(FE_ALL_EXCEPT);
-    std::feraiseexcept(FE_OVERFLOW);
+    std::feraiseexcept(FE_DIVBYZERO);
+    const int raised_before = std::fetestexcept(FE_ALL_EXCEPT);
+    ASSERT_EQ(raised_before & FE_INEXACT, 0) << "the guest's division will be inexact";
     ASSERT_EQ(std::fesetround(FE_UPWARD), 0);
     m.machine.run(1);
     const int rounding = std::fegetround();
@@ -383,6 +385,6 @@ TEST(FloatingPoint, LeavesTheCallersEnvironmentAlone) {
     std::feclearexcept(FE_ALL_EXCEPT);
 
     EXPECT_EQ(rounding, FE_UPWARD);
-    EXPECT_EQ(raised, FE_OVERFLOW);
+    EXPECT_EQ(raised, raised_before) << "neither lost nor added to";
     EXPECT_EQ(m.hart.f[f3], 0x3fd5'5555'5555'5555u) << "rounded to nearest, not upward";
 }

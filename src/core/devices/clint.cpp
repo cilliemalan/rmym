@@ -21,6 +21,15 @@ constexpr u64 part(u64 value, u64 offset, unsigned size) noexcept {
     return size == 8 ? value : (value >> ((offset & 4) * 8)) & 0xffff'ffffu;
 }
 
+/// 64-bit `old` with the part an access of `size` at `offset` writes replaced.
+constexpr u64 merged(u64 old, u64 offset, unsigned size, u64 value) noexcept {
+    if (size == 8) {
+        return value;
+    }
+    const unsigned shift = static_cast<unsigned>(offset & 4) * 8;
+    return (old & ~(u64{0xffff'ffffu} << shift)) | ((value & 0xffff'ffffu) << shift);
+}
+
 } // namespace
 
 bool Clint::read(Hart& hart, u64 offset, unsigned size, u64& value) {
@@ -47,14 +56,11 @@ bool Clint::write(Hart& hart, u64 offset, unsigned size, u64 value) {
         hart.msip = (value & 1) != 0;
         hart.end_burst();
     } else if (hits(offset, size, reg_mtimecmp + 8 * u64{hart.id()})) {
-        if (size == 8) {
-            hart.mtimecmp = value;
-        } else {
-            const unsigned shift = static_cast<unsigned>(offset & 4) * 8;
-            hart.mtimecmp =
-                (hart.mtimecmp & ~(u64{0xffff'ffffu} << shift)) | ((value & 0xffff'ffffu) << shift);
-        }
+        hart.mtimecmp = merged(hart.mtimecmp, offset, size, value);
         hart.end_burst(); // the timer deadline moved
+    } else if (hits(offset, size, reg_mtime)) {
+        hart.set_mtime(merged(hart.mtime(), offset, size, value));
+        hart.end_burst();
     }
     return true;
 }
