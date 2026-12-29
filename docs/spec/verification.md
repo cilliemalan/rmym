@@ -63,18 +63,25 @@ Benchmarks are a sixth activity, tracked but not a gate.
   each documented failure, including null and out-of-range arguments.
 - **VER-UNIT-004** Tests pass under the address and undefined-behaviour
   sanitizer preset, and the threaded parts under a thread sanitizer preset.
+- **VER-UNIT-005** The command line is tested against a real `mym` executable
+  by `tests/cli_test.py`, with guest programs assembled from instruction words
+  in the script.
 
 ## Pillar 2: upstream ISA suites
 
 - **VER-SUITE-001** riscv-tests `isa/` is run unmodified for every implemented
-  extension it covers, in its `p` and `v` environments.
+  extension it covers, in its `p` and `v` environments. The `v` environment
+  needs Sv39 and starts with milestone 2.
 - **VER-SUITE-002** riscv-arch-test is run unmodified for the unprivileged and
   privileged tests of every implemented extension, including the Zicfilp set.
   Expected results come from the suite's own reference flow configured to match
   mym's implementation-defined choices.
 - **VER-SUITE-003** A test excluded from either suite is listed in the
-  repository with the requirement that justifies it. The only expected
-  exclusions are tests that assert BEH-FP-005 items.
+  repository with the requirement that justifies it, in
+  `tests/guest/exclusions.txt`. The only lasting exclusions expected are tests
+  that assert BEH-FP-005 items. A test of something a later milestone
+  implements is listed there too, and is removed from the list by that
+  milestone.
 - **VER-SUITE-004** Both suites are pinned to a commit. Updating a pin is its own
   change.
 - **VER-SUITE-005** Each suite runs under every tier policy available on the
@@ -83,17 +90,23 @@ Benchmarks are a sixth activity, tracked but not a gate.
 ## Pillar 3: differential tests
 
 - **VER-DIFF-001** The reference simulator is unpatched Spike, pinned to a
-  commit and configured with mym's ISA string, memory map and reset state.
+  commit and configured with mym's ISA string, memory map and reset state. The
+  pin is `tests/guest/spike.pin` and the configuration is in
+  `tests/guest/run_guest_tests.py`.
 - **VER-DIFF-002** A differential test runs the same guest program on Spike and
   on a one-hart mym machine, and compares the two traces record by record:
   program counter, instruction, privilege mode, and every integer register, CSR
   and memory change. The first difference fails the test and is reported with
-  its retired-instruction count.
+  its retired-instruction count. Until mym has its trace stream (milestone 2),
+  `mymharness` single-steps mym alongside Spike's commit log instead, and
+  checks in addition that mym changed no register Spike did not log.
 - **VER-DIFF-003** Floating-point register values and `fflags` are compared only
-  for instructions covered by BEH-FP-001 to BEH-FP-003.
+  for instructions covered by BEH-FP-001 to BEH-FP-003. For the rest, mym takes
+  on Spike's value so that the two machines stay in step.
 - **VER-DIFF-004** CSRs whose values are implementation-defined and differ
   legitimately (identification registers, counters mym reads as zero) are
-  excluded by an explicit list in the repository.
+  excluded by an explicit list in the repository, `tests/guest/ignored_csrs.txt`.
+  A guest that reads one is given Spike's value.
 - **VER-DIFF-005** The corpus is the upstream suites' programs, the test kernel,
   and programs written for cases the suites miss. Device behaviour is outside
   differential testing unless Spike models the same device.
@@ -170,8 +183,9 @@ Benchmarks are a sixth activity, tracked but not a gate.
 ## Guest toolchain and CI
 
 - **VER-CI-001** Guest test binaries are built by an opt-in CMake target, on
-  Linux only, with a pinned RISC-V cross toolchain. GCC 15.1 and binutils 2.44
-  or later are needed for the tests that use landing pads.
+  Linux only, with Clang and LLD as the cross toolchain, at a version fixed in
+  the CI workflow (currently 22). mym's own guest programs write landing pads
+  as instruction words, so they need no particular assembler support.
 - **VER-CI-002** The Linux CI job builds the guest binaries and the Spike
   reference traces and publishes both as an artifact. The macOS and Windows jobs
   download that artifact, so every host runs identical guest binaries against

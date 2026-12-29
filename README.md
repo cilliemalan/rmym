@@ -1,7 +1,29 @@
 # mym
 
-**My Machine**: a RISC-V machine emulator in C++. Everything is a stub for now;
-no emulation is implemented yet.
+**My Machine**: a RISC-V machine emulator in C++.
+
+mym emulates one fixed machine: a 64-bit RISC-V hart with RAM, a timer, a UART
+and a power device, at the addresses of the QEMU `virt` machine. It is meant to
+run inside another program, such as a game, which drives it through a C API or
+by running `mym` as a child process. What it must do, and how that is checked,
+is specified in [`docs/spec`](docs/spec); the words it uses are in
+[`GLOSSARY.md`](GLOSSARY.md), and the decisions behind it in
+[`docs/adr`](docs/adr).
+
+## Status
+
+Milestone 1 of four is implemented (see
+[`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)):
+
+- An interpreter for RV64GC with Zba, Zbb, Zbc, Zbs and Zicfilp, in M-mode.
+- RAM, CLINT, a 16550 UART, and a power and reset device.
+- ELF and raw image loading, and a generated device tree.
+- The C API for lifecycle, running, the UART and inspection, and `mym run`.
+
+Still to come: S and U modes with paging, PMP and the PLIC, the remaining
+extensions, the control protocol (`mym serve`), the JIT, several harts,
+snapshots, and the framebuffer, input and block devices. mym cannot boot Linux
+yet.
 
 ## Building
 
@@ -21,9 +43,75 @@ cmake --build --preset debug
 | `debug` | Everyday development |
 | `release` | Optimised build |
 | `asan` | Debug with address and undefined-behaviour sanitizers (GCC/Clang) |
+| `tsan` | Debug with the thread sanitizer (GCC/Clang) |
 | `msvc` | Debug with MSVC, from a Visual Studio developer prompt |
 
 To use another compiler, set `CC` and `CXX` when first configuring.
+
+## Running a guest
+
+```sh
+./build/release/bin/mym run program.elf
+```
+
+`mym run` loads the images into a machine, connects the guest's UART to
+standard input and output, and runs until the guest powers off. It exits with
+the guest's exit code, or with 125 if mym itself fails. `mym --help` lists the
+options.
+
+A guest is built for mym, not for another machine: it is linked to run from
+`0x8000_0000`, starts in M-mode with the hart id in `a0` and the address of the
+device tree in `a1`, and powers off by writing `0x5555` to `0x0010_0000`.
+[`docs/spec/behaviour.md`](docs/spec/behaviour.md) has the memory map and the
+rest.
+
+## Using it from another program
+
+```cmake
+add_subdirectory(mym)
+target_link_libraries(app PRIVATE mym::mym)
+```
+
+```c
+#include <mym/mym.h>
+
+mym_machine *machine;
+mym_machine_create(NULL, &machine);
+mym_machine_load_elf(machine, elf_bytes, elf_size);
+
+mym_run_result result;
+do {
+    mym_machine_run(machine, 100000, &result);   /* 10 ms of guest time */
+    /* collect UART output, supply input ... */
+} while (result.reason != MYM_STOP_POWER_OFF);
+
+mym_machine_destroy(machine);
+```
+
+[`include/mym/mym.h`](include/mym/mym.h) documents every function. The C ABI is
+not stable before version 1.0.
+
+## Testing
+
+| What | How |
+|---|---|
+| Unit tests | `./build/debug/bin/mymtest` |
+| Command line | `python3 tests/cli_test.py build/debug/bin/mym` |
+| Upstream ISA suite and differential tests against Spike | see below |
+| Requirements no test cites | `python3 scripts/requirement_coverage.py` |
+
+The guest tests build the upstream riscv-tests suite and mym's own guest
+programs, run each on mym, and compare every retired instruction with a log
+written by Spike. They need Clang and LLD 22 or later for RISC-V, and a Spike
+built from the commit in `tests/guest/spike.pin`:
+
+```sh
+cmake --preset release -DMYM_GUEST_TESTS=ON -DMYM_GUEST_CC=clang-22 -DMYM_SPIKE=/path/to/spike
+cmake --build --preset release --target mym-guest-tests
+```
+
+Tests that are not run, or not compared, are listed with their reasons in
+[`tests/guest/exclusions.txt`](tests/guest/exclusions.txt).
 
 ## Layout
 
@@ -33,12 +121,5 @@ To use another compiler, set `CC` and `CXX` when first configuring.
 | C interface, shared library | `src/capi`, `include/mym/mym.h` | `libmym.so` |
 | Command-line program, uses the shared library | `src/cli` | `mym` |
 | Unit tests (googletest) | `tests` | `mymtest` |
-
-## Using it from another CMake project
-
-```cmake
-add_subdirectory(mym)
-target_link_libraries(app PRIVATE mym::mym)
-```
-
-The C ABI is not stable before version 1.0.
+| Guest test runner | `tests/tools` | `mymharness` |
+| Guest test programs, scripts and exclusion lists | `tests/guest` | |
