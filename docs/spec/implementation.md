@@ -53,6 +53,28 @@ between them at any instruction boundary.
   is started (see [Milestones](#milestones)).
 - **IMP-INT-003** The interpreter may cache decoded instructions. Such a cache
   is invalidated by the same mechanism as compiled code (IMP-INV-001).
+- **IMP-INT-004** The interpreter's loop tests one thing per instruction: the
+  hart's clock against a stop point. Anything that can change which interrupt
+  is deliverable, or that needs the machine's attention (a CSR write that
+  affects interrupts, a device write, WFI, an expected landing pad, a stop
+  request) moves the stop point to the present, and the machine re-evaluates
+  interrupts, timer deadlines and stop reasons between such bursts.
+
+As built, the interpreter decodes each instruction as it executes it and keeps
+no decoded cache. Compressed instructions are expanded to their 32-bit
+equivalents through a table. A hart's clock counts retired instructions, traps
+and time skipped in WFI (BEH-TIME-008); `mtime` is the clock divided by *R*, so
+the timer deadline is a clock value and a burst simply ends there.
+
+Guest floating-point arithmetic is compiled C++ arithmetic on `float` and
+`double`, built so that the compiler assumes nothing about the floating-point
+environment. The host's rounding mode is the guest's `frm` for the length of a
+slice, and the host's sticky exception flags are the guest's `fflags`: they are
+collected only when the guest reads them or the slice ends, so an arithmetic
+instruction costs nothing for flags. The caller's environment is saved and
+restored around each slice (INT-C-005). What hosts disagree on is done in
+integer arithmetic instead: conversion to integers, comparisons, minimum and
+maximum, classification, and canonical NaNs.
 
 ## Memory access
 
@@ -190,6 +212,8 @@ between them at any instruction boundary.
 
 Each milestone ends with its verification pillars passing on all supported
 hosts.
+
+Status: milestone 1 is implemented. Milestones 2 to 4 are not started.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
    and Zicfilp. RAM, CLINT, UART, power and reset. ELF loading, the C API for

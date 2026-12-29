@@ -31,6 +31,10 @@ A machine is created from a configuration that cannot change afterwards.
 | Input device | absent | Present or absent. |
 | Block device | absent | Host file path and read-only flag, or absent. |
 
+Fields are added to the configuration structure in the milestone that
+implements them. Milestone 1 has the first five; a hart count other than 1, and
+`jit-forced`, are refused as unsupported.
+
 - **INT-CFG-001** The configuration is a versioned structure: its first field
   states its size, so fields can be added without breaking existing callers.
 - **INT-CFG-002** Creation must fail with an invalid-argument status, and
@@ -44,8 +48,13 @@ A machine is created from a configuration that cannot change afterwards.
 ## Operations
 
 Names are the C functions; each takes the machine as its first argument and
-returns a `mym_status` unless noted. The existing `mym_machine_create` gains a
-configuration argument.
+returns a `mym_status` unless noted. `mym.h` is the reference for arguments and
+for what each status means.
+
+Implemented so far (milestone 1): lifecycle, running, the UART, registers, CSRs,
+memory, breakpoints and single-stepping. Still to come, with their milestones:
+`mym_machine_translate` and the trace (2), the input device, framebuffer and
+snapshots (4).
 
 ### Lifecycle
 
@@ -53,6 +62,7 @@ configuration argument.
 |---|---|
 | `mym_version` | Library version string. No machine. |
 | `mym_status_string` | Description of a status. No machine. |
+| `mym_machine_config_init` | Fill a configuration with the defaults. No machine. |
 | `mym_machine_create` | Create a machine from a configuration. |
 | `mym_machine_destroy` | Destroy a machine. |
 | `mym_machine_load_elf` | Load an ELF image from caller memory. |
@@ -65,6 +75,9 @@ configuration argument.
 - **INT-OP-002** An image that does not fit in RAM, or an ELF that is not a
   64-bit little-endian RISC-V executable, must be refused without changing the
   machine.
+- **INT-OP-003** Loading and setting the entry point are allowed again after a
+  reset, until the next slice. The machine keeps its own copy of every image,
+  to reload at reset.
 
 ### Running
 
@@ -112,6 +125,13 @@ configuration argument.
 
 - **INT-DBG-001** Inspection operations are defined only while no slice is
   running.
+- **INT-DBG-007** Memory operations reach RAM only. Device registers are not
+  memory: reading one can change the device, so a range that is not wholly RAM
+  is refused.
+- **INT-DBG-008** A slice stops at a breakpoint before the instruction there
+  executes, except for the first instruction of the slice, so that running on
+  from a breakpoint makes progress. A step runs one hart until it has retired
+  one instruction or taken one trap.
 - **INT-DBG-002** Frontend breakpoints must be invisible to the guest: guest
   memory and guest-readable state are unchanged by them.
 - **INT-DBG-003** A CSR write through this interface is subject to the same
@@ -213,10 +233,13 @@ A frontend must assume the machine process may be compromised by its guest
 - **INT-CLI-003** `mym run [options] <image>...` creates a machine, loads the
   images, connects the UART to standard input and output, runs slices until the
   guest powers off, and exits with the guest's exit code. Options set the
-  configuration fields.
+  configuration fields, load raw images at stated addresses, and set the entry
+  point; `mym --help` lists them.
 - **INT-CLI-004** In `run` mode, end of input on standard input must not stop
-  the machine. A fatal error exits with a status distinct from any guest exit
-  code and a message on standard error.
+  the machine. Any failure of mym itself (bad usage, an image that cannot be
+  loaded, a fatal error, a guest left idle with no more input to come) exits
+  with status 125 and a message on standard error. So that 125 is never a
+  guest's code, guest exit codes above 124 are reported as 124.
 - **INT-CLI-005** `mym run` must behave identically on every run for a one-hart
   machine given the same images, options and input bytes, with input delivered
   at the same slice boundaries. A flag that feeds all of standard input before

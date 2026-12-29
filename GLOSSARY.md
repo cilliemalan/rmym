@@ -39,9 +39,13 @@ One of the ways mym executes guest code: the interpreter or the JIT. Which tier 
 **Retired instruction**:
 A guest instruction that completed without trapping. The unit in which guest time is measured.
 
+**Tick**:
+One period of the guest timer. A tick passes for every fixed number of retired instructions, never with host time.
+_Avoid_: Cycle, clock tick
+
 **Slice**:
 A span of guest time that the frontend asks a machine to advance by. Every hart receives the same budget of retired instructions for the slice, and frontend input reaches the machine only at slice boundaries.
-_Avoid_: Quantum, tick, frame, step
+_Avoid_: Quantum, frame, step
 
 **Landing pad**:
 An `lpad` instruction, where a guest that enables Zicfilp requires its indirect jumps to land. To the JIT it is a hint for a likely entry point, never a requirement.
