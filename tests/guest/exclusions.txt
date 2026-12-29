@@ -1,0 +1,24 @@
+# Tests of the upstream suites that mym does not run, or does not compare with
+# the reference simulator, and the requirement that justifies each
+# (VER-SUITE-003, VER-DIFF-004).
+#
+#   <test> <what> <requirement> <reason>
+#
+# <what> is `run` (not run at all), or `diff` (run and must pass, but not
+# compared with Spike).
+
+# Each asserts the result of dividing under round-to-nearest-ties-away, which
+# no host FPU provides.
+rv64uf-p-fdiv run BEH-FP-005 static rounding modes other than nearest-even are best effort
+rv64ud-p-fdiv run BEH-FP-005 static rounding modes other than nearest-even are best effort
+
+# Not yet implemented. To be removed in milestone 2.
+rv64mi-p-pmpaddr run BEH-ISA-003 PMP arrives in milestone 2
+
+# Spike drops a load reservation every few thousand instructions, so a
+# store-conditional fails there that succeeds on mym. Both are allowed.
+rv64ua-p-lrsc diff BEH-ATOM-002 Spike makes a store-conditional fail spuriously
+
+# The test clears misa.C. mym's misa is read-only, which the test allows for,
+# but from there the two machines take different paths.
+rv64mi-p-ma_fetch diff BEH-ISA-005 the extension set is fixed, so misa is read-only

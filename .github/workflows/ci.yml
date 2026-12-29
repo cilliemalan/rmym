@@ -9,15 +9,73 @@ permissions:
   contents: read
 
 jobs:
+  # Builds the guest test programs and has Spike write the reference logs, once,
+  # on Linux. Every host then runs the same programs against the same logs
+  # (VER-CI-002).
+  guests:
+    name: Guest programs and reference logs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the guest toolchain and Spike's dependencies
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y lld-22 ninja-build device-tree-compiler libboost-regex-dev libboost-system-dev
+      - name: Read the Spike pin
+        id: spike
+        run: echo "commit=$(cat tests/guest/spike.pin)" >> "$GITHUB_OUTPUT"
+      - name: Restore Spike
+        id: spike-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/spike
+          key: spike-${{ steps.spike.outputs.commit }}-ubuntu-24.04
+      - name: Build Spike
+        if: steps.spike-cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q spike-src
+          cd spike-src
+          git fetch -q --depth 1 https://github.com/riscv-software-src/riscv-isa-sim.git ${{ steps.spike.outputs.commit }}
+          git checkout -q FETCH_HEAD
+          git submodule update -q --init --depth 1
+          mkdir build
+          cd build
+          ../configure --prefix="$HOME/spike" > /dev/null
+          make -j"$(nproc)" > /dev/null
+          make install > /dev/null
+      - name: Configure
+        run: >
+          cmake --preset release
+          -DMYM_GUEST_TESTS=ON
+          -DMYM_GUEST_CC=clang-22
+          -DMYM_SPIKE="$HOME/spike/bin/spike"
+      - name: Build the guests, write the logs, and run them
+        run: cmake --build --preset release --target mym-guest-tests
+      - name: Collect the guests and logs
+        run: |
+          mkdir guest-artifact
+          mv build/release/guests build/release/guest-logs guest-artifact/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guests
+          path: guest-artifact
+          retention-days: 7
+
   build:
     name: ${{ matrix.name }}
+    needs: guests
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: Linux GCC, os: ubuntu-24.04, preset: debug, cc: gcc, cxx: g++ }
+          - { name: Linux GCC release, os: ubuntu-24.04, preset: release, cc: gcc, cxx: g++ }
           - { name: Linux Clang sanitizers, os: ubuntu-24.04, preset: asan, cc: clang, cxx: clang++ }
+          # The thread sanitizer needs address-space randomisation off on current kernels.
+          - { name: Linux Clang thread sanitizer, os: ubuntu-24.04, preset: tsan, cc: clang, cxx: clang++, wrap: 'setarch x86_64 -R' }
           - { name: macOS AppleClang, os: macos-15, preset: debug, cc: cc, cxx: c++ }
           - { name: Windows MSVC, os: windows-2022, preset: msvc, cc: cl, cxx: cl }
     env:
@@ -31,11 +89,31 @@ jobs:
       - name: Set up the MSVC environment
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
+      - name: Choose Python
+        run: echo "PYTHON=$([ "$RUNNER_OS" = Windows ] && echo python || echo python3)" >> "$GITHUB_ENV"
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
-      - name: Test
-        run: ./build/${{ matrix.preset }}/bin/mymtest
-      - name: Run mym against the shared library
-        run: ./build/${{ matrix.preset }}/bin/mym --version
+      - name: Unit tests
+        run: ${{ matrix.wrap }} ./build/${{ matrix.preset }}/bin/mymtest
+      - name: Command-line tests against the shared library
+        if: matrix.preset != 'tsan'
+        run: $PYTHON tests/cli_test.py ./build/${{ matrix.preset }}/bin/mym
+      - uses: actions/download-artifact@v8
+        with:
+          name: guests
+          path: guest-artifact
+      - name: ISA suites and differential tests
+        if: matrix.preset != 'tsan'
+        run: >
+          $PYTHON tests/guest/run_guest_tests.py
+          --harness ./build/${{ matrix.preset }}/bin/mymharness
+          --guests guest-artifact/guests
+          --logs guest-artifact/guest-logs
+      - name: Requirement coverage
+        if: matrix.name == 'Linux GCC'
+        run: >
+          $PYTHON scripts/requirement_coverage.py --check
+          --group BEH-ISA --group BEH-FP --group BEH-DET --group BEH-RUN
+          --group BEH-MEM --group INT-OP --group INT-RUN

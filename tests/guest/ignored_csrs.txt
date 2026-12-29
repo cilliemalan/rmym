@@ -1,0 +1,12 @@
+# CSRs whose values legitimately differ between mym and Spike, by address
+# (VER-DIFF-004). The differential test does not compare them, and gives the
+# guest Spike's value when it reads one.
+
+# Identification registers: Spike reports its own.
+0xf11 mvendorid
+0xf12 marchid
+0xf13 mimpid
+
+# Time. mym's is a function of retired instructions (BEH-TIME-004); Spike's is
+# not the same function.
+0xc01 time
