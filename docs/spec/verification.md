@@ -1,0 +1,186 @@
+# Verification
+
+How mym is shown to meet [`behaviour.md`](behaviour.md),
+[`interface.md`](interface.md) and [`implementation.md`](implementation.md).
+Conventions are those of `behaviour.md`.
+
+## Pillars
+
+| Pillar | What it is | Where it runs |
+|---|---|---|
+| 1. Unit tests | googletest cases in `mymtest` | Every change, every host |
+| 2. Upstream ISA suites | riscv-tests and riscv-arch-test | Every change, every host |
+| 3. Differential tests | Per-instruction comparison with the **reference simulator** | Every change, every host |
+| 4. Tier equivalence and fuzzing | Interpreter against JIT, on fixed and random programs | Every change; long fuzz runs scheduled |
+| 5. System tests | **Test kernel**, Linux boot, multi-hart stress | Every change (test kernel), scheduled (the rest) |
+
+Benchmarks are a sixth activity, tracked but not a gate.
+
+## Traceability
+
+- **VER-TRACE-001** Every test that checks a requirement cites its identifier,
+  in the test name or a comment beside it.
+- **VER-TRACE-002** The table below assigns every requirement group to the
+  pillars that must cover it. A requirement with no citing test in an assigned
+  pillar is a gap, and a script that lists such gaps is part of milestone 1.
+- **VER-TRACE-003** A requirement that cannot be tested automatically is marked
+  "review" here, with the reason.
+
+| Requirements | Pillars | Notes |
+|---|---|---|
+| BEH-ISA | 2, 3, 4 | |
+| BEH-ARCH | 1, 2, 3 | |
+| BEH-FP-001 to 004 | 1, 2, 3, 4 | |
+| BEH-FP-005 | none | Best effort; must never be asserted (VER-FP-001). |
+| BEH-ATOM | 1, 2, 5 | Concurrency by the multi-hart stress test. |
+| BEH-DET-001 | 4 | |
+| BEH-DET-002, 003 | 1, 5 | Repeat-run and cross-host comparison (VER-DET-001). |
+| BEH-DET-004 | review | Interleaving cannot be asserted; per-hart behaviour is covered by 3 and 4. |
+| BEH-TIME, BEH-RUN | 1, 4 | |
+| BEH-BOOT | 1, 5 | |
+| BEH-MEM, BEH-DEV | 1, 5 | |
+| BEH-SEC | 4, review | Fuzzing plus review of every guest-controlled host access. |
+| INT-GEN, INT-CFG, INT-OP, INT-RUN, INT-DEV | 1 | |
+| INT-DBG, INT-SNAP | 1, 4 | Snapshot round trips compared by state. |
+| INT-C | 1 | Includes the existing C99 header test. |
+| INT-PROTO, INT-CLI | 1, 5 | Protocol tests drive a real `mym serve` child. |
+| IMP-GEN, IMP-PROC | review | Build rules and CI enforce the linking rules. |
+| IMP-SEAM, IMP-INT, IMP-MEM | 1, 3, 4 | |
+| IMP-JIT, IMP-INV | 4, 5 | |
+| IMP-THR | 1, 5 | Run under a thread sanitizer build. |
+| IMP-SNAP | 1 | |
+
+## Pillar 1: unit tests
+
+- **VER-UNIT-001** `mymtest` is run directly, never through ctest, and needs no
+  RISC-V toolchain. Guest programs it uses are instruction words written in the
+  test source.
+- **VER-UNIT-002** Unit tests may link `mymcore` and test its parts directly:
+  decoder, instruction semantics, software TLB and page walks, PMP, each device
+  model, the device-tree generator, the ELF loader, the snapshot format, and the
+  control-protocol codec.
+- **VER-UNIT-003** Every C API function has tests for its success path and for
+  each documented failure, including null and out-of-range arguments.
+- **VER-UNIT-004** Tests pass under the address and undefined-behaviour
+  sanitizer preset, and the threaded parts under a thread sanitizer preset.
+
+## Pillar 2: upstream ISA suites
+
+- **VER-SUITE-001** riscv-tests `isa/` is run unmodified for every implemented
+  extension it covers, in its `p` and `v` environments.
+- **VER-SUITE-002** riscv-arch-test is run unmodified for the unprivileged and
+  privileged tests of every implemented extension, including the Zicfilp set.
+  Expected results come from the suite's own reference flow configured to match
+  mym's implementation-defined choices.
+- **VER-SUITE-003** A test excluded from either suite is listed in the
+  repository with the requirement that justifies it. The only expected
+  exclusions are tests that assert BEH-FP-005 items.
+- **VER-SUITE-004** Both suites are pinned to a commit. Updating a pin is its own
+  change.
+- **VER-SUITE-005** Each suite runs under every tier policy available on the
+  host.
+
+## Pillar 3: differential tests
+
+- **VER-DIFF-001** The reference simulator is unpatched Spike, pinned to a
+  commit and configured with mym's ISA string, memory map and reset state.
+- **VER-DIFF-002** A differential test runs the same guest program on Spike and
+  on a one-hart mym machine, and compares the two traces record by record:
+  program counter, instruction, privilege mode, and every integer register, CSR
+  and memory change. The first difference fails the test and is reported with
+  its retired-instruction count.
+- **VER-DIFF-003** Floating-point register values and `fflags` are compared only
+  for instructions covered by BEH-FP-001 to BEH-FP-003.
+- **VER-DIFF-004** CSRs whose values are implementation-defined and differ
+  legitimately (identification registers, counters mym reads as zero) are
+  excluded by an explicit list in the repository.
+- **VER-DIFF-005** The corpus is the upstream suites' programs, the test kernel,
+  and programs written for cases the suites miss. Device behaviour is outside
+  differential testing unless Spike models the same device.
+
+## Pillar 4: tier equivalence and fuzzing
+
+- **VER-TIER-001** **Tier equivalence**: every program in the differential
+  corpus is run on a one-hart machine under `interpreter-only` and under
+  `jit-forced`, and the two traces must be identical, including floating-point
+  values, since both tiers use the same host operations (IMP-JIT-013).
+- **VER-TIER-002** The same comparison is made under `auto` with the compilation
+  threshold set low, with slices of varied and deliberately awkward lengths, so
+  that tier switches and budget expiry fall inside regions.
+- **VER-TIER-003** A generator produces random valid-and-invalid instruction
+  sequences, including self-modifying code, traps, and indirect jumps to
+  unaligned and mid-instruction targets. Each is checked for tier equivalence
+  and, where Spike can run it, differentially.
+- **VER-FUZZ-001** Coverage-guided fuzzing targets, built with sanitizers: the
+  instruction decoder, the JIT front end, the ELF loader, the snapshot reader,
+  and the control-protocol decoder. A crash, hang or sanitizer report is a
+  failure (BEH-SEC-001, BEH-SEC-002).
+- **VER-FUZZ-002** Every failure found by a generator or fuzzer is reduced and
+  added to the fixed corpus before its fix is merged.
+
+## Pillar 5: system tests
+
+- **VER-SYS-001** The test kernel is a small guest in this repository that
+  exercises S and U modes, Sv39, PMP, trap delegation, timer and external
+  interrupts, and the UART, and reports pass or fail through the power and reset
+  device. It runs on every change under every tier policy.
+- **VER-SYS-002** The Linux boot test builds stock OpenSBI and a stock Linux
+  kernel, pinned to release tags, with no source patches, boots to a shell from
+  an initramfs, runs a fixed script, and powers off with exit code 0
+  (BEH-BOOT-005). It also confirms that the framebuffer and input drivers bind
+  once those devices exist.
+- **VER-SYS-003** The multi-hart stress test runs guest programs built from
+  compiler-generated atomics, mutexes and lock-free counters across several
+  harts and checks their invariants (BEH-ATOM-001 to 004). It runs many times
+  per change, since a single pass proves little.
+- **VER-SYS-004** Machine-process tests start `mym serve`, drive it through the
+  control protocol, and include malformed frames, a closed pipe, and a stop
+  request during a run.
+
+## Determinism
+
+- **VER-DET-001** For a set of integer-only programs, the trace of a one-hart
+  run is hashed. The hash must be identical across repeated runs, across every
+  tier policy, and across every supported host operating system and
+  architecture.
+- **VER-DET-002** The same is checked for programs using floating point, with
+  hashes compared only between hosts of the same architecture.
+- **VER-DET-003** A snapshot taken mid-run and restored must reach the same
+  final hash as the uninterrupted run.
+
+## Floating point
+
+- **VER-FP-001** No test at any pillar may assert a BEH-FP-005 item. Upstream
+  tests that do are excluded under VER-SUITE-003.
+- **VER-FP-002** BEH-FP-002 is tested exhaustively at the boundaries: every
+  float-to-integer conversion, every static rounding mode, with out-of-range,
+  infinite and NaN inputs, on both host architectures.
+
+## Benchmarks
+
+- **VER-PERF-001** A fixed set of guest programs reports guest instructions per
+  host second for each tier: an integer workload, a floating-point workload, a
+  memory-heavy workload, and the Linux boot.
+- **VER-PERF-002** Benchmarks run on demand and in a scheduled job, and results
+  are recorded over time. They do not gate changes.
+- **VER-PERF-003** There is no absolute performance target yet. The first
+  results after milestone 3 become the baseline, and this document is revised to
+  set targets against it.
+
+## Guest toolchain and CI
+
+- **VER-CI-001** Guest test binaries are built by an opt-in CMake target, on
+  Linux only, with a pinned RISC-V cross toolchain. GCC 15.1 and binutils 2.44
+  or later are needed for the tests that use landing pads.
+- **VER-CI-002** The Linux CI job builds the guest binaries and the Spike
+  reference traces and publishes both as an artifact. The macOS and Windows jobs
+  download that artifact, so every host runs identical guest binaries against
+  identical reference output.
+- **VER-CI-003** CI runs pillars 1 to 4 and the test kernel on every change, on
+  Linux, macOS and Windows, on both x86-64 and AArch64 where the CI service
+  offers them. A host without a JIT backend runs the interpreter-only subset.
+- **VER-CI-004** The Linux boot, the long fuzzing runs and the benchmarks run on
+  a schedule.
+- **VER-CI-005** A milestone is complete when every pillar it names passes on
+  every supported host with no excluded test other than those listed under
+  VER-SUITE-003 and VER-DIFF-004.

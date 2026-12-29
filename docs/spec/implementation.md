@@ -1,0 +1,209 @@
+# Implementation
+
+How mym is built to meet [`behaviour.md`](behaviour.md) and
+[`interface.md`](interface.md). Conventions are those of `behaviour.md`.
+Requirements here constrain the design; they are checked by review and by the
+tests in [`verification.md`](verification.md).
+
+## Components
+
+| Component | Source | Role |
+|---|---|---|
+| `mymcore` | `src/core` | The emulator: harts, memory, devices, both tiers. Private static library. |
+| `libmym` | `src/capi`, `include/mym/mym.h` | The C API over `mymcore`. Shared library. |
+| `mym` | `src/cli` | Machine process and standalone runner. Uses `mym.h` only. |
+| `mymtest` | `tests` | Unit tests. Links `mymcore` and compiles the C API sources in. |
+| GDB stub | to be added | Separate executable; a frontend that speaks the GDB remote protocol. |
+
+- **IMP-GEN-001** The linking rules in `CLAUDE.md` hold: `mym` never links
+  `mymcore`, and `mymtest` never links `libmym`.
+- **IMP-GEN-002** Host-specific code (executable memory, shared memory, threads,
+  process sandboxing, pipes) must sit behind small interfaces in its own source
+  files, one implementation per host. The rest of `mymcore` is portable C++20.
+- **IMP-GEN-003** Linux, macOS and Windows are supported hosts, on x86-64 and
+  AArch64.
+- **IMP-GEN-004** Third-party code is limited to googletest for tests and an
+  assembler library for the JIT. Both are fetched at configure time and pinned
+  to a version.
+
+## Hart state and the tier seam
+
+Both tiers operate on one representation of a hart, so that control can pass
+between them at any instruction boundary.
+
+- **IMP-SEAM-001** A hart's architectural state (integer and floating-point
+  registers, program counter, CSRs, privilege mode, reservation, pending
+  interrupts, retired-instruction count, remaining slice budget) lives in one
+  structure with a fixed layout that both tiers read and write directly.
+- **IMP-SEAM-002** Compiled code may cache state in host registers inside a
+  region, and must write it back before any point where the interpreter, a trap,
+  or the frontend can observe the hart.
+- **IMP-SEAM-003** Instruction semantics are defined once per instruction in a
+  form both tiers consume, or, where a tier needs its own form, the two are
+  covered by a tier-equivalence test for that instruction.
+- **IMP-SEAM-004** Every path that retires an instruction must increment the
+  retired-instruction count by exactly one, and every path that traps must not.
+
+## Interpreter
+
+- **IMP-INT-001** The interpreter must implement the whole of BEH-ISA-002 and
+  BEH-ISA-003. It is the semantic reference inside mym: where the tiers differ,
+  the JIT is wrong.
+- **IMP-INT-002** The interpreter must be complete and verified before the JIT
+  is started (see [Milestones](#milestones)).
+- **IMP-INT-003** The interpreter may cache decoded instructions. Such a cache
+  is invalidated by the same mechanism as compiled code (IMP-INV-001).
+
+## Memory access
+
+- **IMP-MEM-001** Both tiers translate guest virtual addresses through a
+  per-hart software TLB. Guest address spaces are never mapped with the host
+  MMU.
+- **IMP-MEM-002** A TLB entry records separately whether its page may be read,
+  written and executed without a slow path. The slow path performs the page-table
+  walk, PMP check, device dispatch and fault generation.
+- **IMP-MEM-003** Every guest memory access in either tier must be bounds-checked
+  against guest RAM or dispatched to a device. No guest-controlled value may be
+  used as a host address without that check (BEH-SEC-001).
+- **IMP-MEM-004** Host memory for guest RAM is reserved at creation and
+  committed only as the guest touches it.
+- **IMP-MEM-005** Device registers are accessed only through the slow path. A
+  device model must tolerate concurrent access from several harts.
+
+## JIT
+
+### Regions and entry points
+
+- **IMP-JIT-001** The unit of compilation is a **region**: the guest code
+  reachable by direct branches from one **entry point**, within limits on size.
+- **IMP-JIT-002** The interpreter counts how often execution arrives at an
+  address by indirect jump, return or trap, and at backward-branch targets. An
+  address that passes a threshold becomes an entry point and its region is
+  queued for compilation.
+- **IMP-JIT-003** A hart continues in the interpreter while a region compiles.
+  It must never wait for compilation, except under the `jit-forced` policy.
+- **IMP-JIT-004** An indirect jump looks its target up in a table from guest
+  address and translation context to compiled entry. On a miss the hart
+  continues in the interpreter.
+- **IMP-JIT-005** A **landing pad** is a hint only: the JIT may treat one as a
+  likely entry point and compile ahead of first use. Correctness must never
+  depend on a guest having landing pads
+  ([ADR-0005](../adr/0005-zicfilp-as-ratified.md)).
+- **IMP-JIT-006** A compiled entry is valid only for the translation context it
+  was compiled under: privilege mode, address-translation mode and root page
+  table, and any CSR state the compiled code assumed.
+
+### Code generation
+
+- **IMP-JIT-010** Guest instructions are lowered to a small intermediate
+  representation owned by mym, and optimisations are written against it once.
+- **IMP-JIT-011** Machine code is emitted through an assembler library, with one
+  backend each for x86-64 and AArch64. x86-64 is implemented first.
+- **IMP-JIT-012** A host with no backend runs the interpreter only. This is a
+  supported configuration, not an error, under the `auto` policy.
+- **IMP-JIT-013** Floating-point instructions use host FPU instructions, within
+  the contract of BEH-FP-001 to BEH-FP-005. The interpreter uses the same host
+  operations so that the tiers agree on the same host.
+- **IMP-JIT-014** Store-conditional is a host compare-and-swap, and AMOs are host
+  atomic instructions, in both tiers.
+
+### Runtime
+
+- **IMP-JIT-020** Compilation runs on a pool of background threads sized by the
+  machine configuration.
+- **IMP-JIT-021** Compiled code decrements the hart's slice budget by the exact
+  number of instructions retired, and checks the budget, pending interrupts and
+  stop requests at every region entry and every backward branch. A hart
+  therefore leaves compiled code within a bounded number of instructions.
+- **IMP-JIT-022** An interrupt is taken, and a slice budget expires, at the same
+  retired-instruction count in either tier (BEH-DET-001). Where a check inside a
+  region finds the budget would be exceeded before the next check, the hart
+  finishes the remainder in the interpreter.
+- **IMP-JIT-023** Publishing and retiring a compiled entry are atomic with
+  respect to running harts. A hart inside a retired region leaves it at its next
+  check, and the region's memory is reclaimed only after every hart has done so.
+- **IMP-JIT-024** The code cache has a fixed maximum size. When it fills, the
+  whole cache is discarded and refilled; individual regions are not evicted.
+- **IMP-JIT-025** No host page is ever writable and executable at the same time,
+  on any host. On macOS the platform JIT memory facility is used.
+- **IMP-JIT-026** A trap raised inside compiled code must present exactly the
+  architectural state of the trapping instruction's boundary.
+
+### Invalidation
+
+- **IMP-INV-001** Compiled code and decoded-instruction caches are invalidated
+  by detecting writes to physical pages that hold their source instructions.
+  Such pages are write-protected in every hart's software TLB, and a write takes
+  the slow path, which retires the affected entries before the store completes.
+- **IMP-INV-002** Invalidation must not depend on the guest executing `fence.i`.
+  Stale code must never execute after the write that changed it becomes visible
+  to the writing hart.
+- **IMP-INV-003** Writes through the debugging interface, image loading and
+  snapshot restore invalidate in the same way.
+- **IMP-INV-004** A change of translation context selects a different set of
+  compiled entries (IMP-JIT-006) and need not discard any.
+
+## Threads and slices
+
+- **IMP-THR-001** Each hart runs on its own host thread for the duration of a
+  slice ([ADR-0003](../adr/0003-harts-run-on-parallel-host-threads.md)). A
+  one-hart machine may run its hart on the calling thread.
+- **IMP-THR-002** A slice starts by giving every hart its budget and releasing
+  the hart threads, and ends when every hart has stopped at an instruction
+  boundary. The caller's thread does nothing else in between.
+- **IMP-THR-003** An early stop (breakpoint, power-off, reset, stop request,
+  fatal error) sets a flag every hart observes at its next check, and the slice's
+  remaining time is returned to the caller unused.
+- **IMP-THR-004** Frontend input is applied to device models only between
+  slices, on the caller's thread.
+- **IMP-THR-005** A hart in WFI blocks its host thread until an interrupt for it
+  becomes pending or the slice ends. It must not spin.
+- **IMP-THR-006** State shared between harts (RAM, device models, the PLIC, the
+  code cache tables) must be safe under concurrent access. Per-hart state is
+  touched only by that hart's thread during a slice.
+
+## Machine process
+
+- **IMP-PROC-001** The machine process opens no file, socket or other host
+  resource on the guest's behalf, other than a configured block-device file
+  opened at creation.
+- **IMP-PROC-002** After start-up the machine process needs only its pipes, its
+  shared memory, an open block-device file, threads, and the ability to map
+  executable memory. Nothing in the design may add to this list without
+  revising this requirement.
+- **IMP-PROC-003** Reducing the process's host privileges to that list, using
+  each host's own mechanism, is implemented in a later milestone, in
+  host-specific code.
+- **IMP-PROC-004** The machine process must not depend on the frontend's working
+  directory, environment or locale.
+
+## Snapshots
+
+- **IMP-SNAP-001** The snapshot format is a versioned sequence of tagged
+  sections with explicit sizes and fixed little-endian layouts, so a reader can
+  reject what it does not understand.
+- **IMP-SNAP-002** RAM pages that were never touched are not stored.
+- **IMP-SNAP-003** Every device model defines its own section, and a snapshot is
+  taken only between slices.
+
+## Milestones
+
+Each milestone ends with its verification pillars passing on all supported
+hosts.
+
+1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
+   and Zicfilp. RAM, CLINT, UART, power and reset. ELF loading, the C API for
+   lifecycle, running, UART and inspection, and `mym run`. Upstream ISA suites
+   and differential tests pass.
+2. **Privileged machine.** S and U modes, Sv39, PMP, PLIC, the remaining
+   extensions of BEH-ISA-002, the trace stream, the control protocol and
+   `mym serve`. The test kernel passes, and stock OpenSBI with a stock Linux
+   kernel boots to a shell from an initramfs, on the interpreter.
+3. **JIT.** x86-64 backend, then AArch64, with tier-equivalence testing and
+   fuzzing. Benchmarks establish the performance baseline.
+4. **Complete machine.** Several harts on parallel threads, snapshots,
+   framebuffer, input device, virtio block device.
+
+After these, in no fixed order: the GDB stub (possible any time after milestone
+2), process sandboxing, and the later extensions and devices listed in
+`behaviour.md`.

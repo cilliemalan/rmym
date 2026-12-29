@@ -1,0 +1,78 @@
+# mym
+
+A RISC-V machine emulator built to run inside a video game: performance comes before strict hardware fidelity, and the machine lives in its own process.
+
+## Language
+
+### Actors
+
+**Machine**:
+One emulated RV64 computer: its harts, memory and devices.
+_Avoid_: VM, instance, emulator (the emulator is mym itself)
+
+**Hart**:
+One RISC-V hardware thread of a machine. The count is fixed when the machine is created.
+_Avoid_: CPU, core, vCPU
+
+**Guest**:
+The software running inside a machine, and anything seen from its point of view.
+
+**Host**:
+The real computer and operating system that mym runs on.
+
+**Machine process**:
+The `mym` executable hosting exactly one machine. It has no user interface.
+_Avoid_: Server, daemon, backend
+
+**Frontend**:
+The external program that starts and drives a machine process, such as the game or a debugger.
+_Avoid_: Client, UI, controller
+
+**Control protocol**:
+The message interface between a frontend and a machine process.
+
+### Execution
+
+**Tier**:
+One of the ways mym executes guest code: the interpreter or the JIT. Which tier ran an instruction is never visible to the guest.
+
+**Retired instruction**:
+A guest instruction that completed without trapping. The unit in which guest time is measured.
+
+**Slice**:
+A span of guest time that the frontend asks a machine to advance by. Every hart receives the same budget of retired instructions for the slice, and frontend input reaches the machine only at slice boundaries.
+_Avoid_: Quantum, tick, frame, step
+
+**Landing pad**:
+An `lpad` instruction, where a guest that enables Zicfilp requires its indirect jumps to land. To the JIT it is a hint for a likely entry point, never a requirement.
+
+**Region**:
+The guest code reachable by direct branches from one entry point. The unit the JIT compiles.
+_Avoid_: Block, trace, translation unit
+
+**Image**:
+Guest code or data that the frontend loads into a machine's memory before the first slice.
+_Avoid_: ROM, binary, payload
+
+**Stop reason**:
+Why a slice ended and control returned to the frontend, such as budget exhausted, all harts idle, breakpoint, guest power-off, or fatal machine error.
+_Avoid_: Exit code, halt cause
+
+**Snapshot**:
+The complete state of a machine captured at a slice boundary, from which the machine can be restored. It never contains compiled code.
+_Avoid_: Save state, checkpoint, dump
+
+**Entry point**:
+A guest address at which a region begins, chosen because execution reaches it often by indirect jump, return or trap.
+
+### Verification
+
+**Reference simulator**:
+The independent RISC-V simulator whose per-instruction state mym is compared against. Currently Spike.
+_Avoid_: Golden model, oracle
+
+**Tier equivalence**:
+The property that a program run interpreter-only and run with the JIT forced produces identical machine state on a one-hart machine.
+
+**Test kernel**:
+A small guest written for mym that exercises privileged behaviour (S and U modes, paging, PMP, traps, interrupts) and boots in milliseconds.

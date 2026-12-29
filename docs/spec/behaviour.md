@@ -1,0 +1,287 @@
+# Behaviour
+
+What a mym machine does, as seen by the guest and by the frontend. Terms in
+**bold** on first use are defined in [`GLOSSARY.md`](../../GLOSSARY.md).
+
+## Conventions
+
+- Every requirement has a stable identifier such as `BEH-TIME-002`. Identifiers
+  are never reused or renumbered; a withdrawn requirement keeps its number and
+  is marked withdrawn.
+- "Must" marks a requirement. Everything else is explanation.
+- The RISC-V specifications are referenced, not restated. Unless a requirement
+  here says otherwise, the machine behaves as the *RISC-V Instruction Set
+  Manual*, Volume I (Unprivileged) and Volume II (Privileged), specify for the
+  extension versions ratified as of December 2026. This document records only
+  the choices those specifications leave open, and the places mym deviates.
+- Tests cite the identifier they check. See [`verification.md`](verification.md).
+
+## Priorities
+
+mym is a RISC-V machine that runs inside a video game, for educational and
+recreational use. Performance comes before strict hardware fidelity. Where the
+two conflict, mym keeps what compiled guest software depends on and gives up
+the rest, and each such case is listed under [Deviations](#deviations).
+
+## Instruction set
+
+- **BEH-ISA-001** The machine must implement RV64 only. `misa.MXL`, `SXL` and
+  `UXL` are read-only and indicate 64 bits.
+- **BEH-ISA-002** The machine must implement these unprivileged extensions:
+
+  | Group | Extensions |
+  |---|---|
+  | Base | RV64I, M, A, F, D, C, Zicsr, Zifencei |
+  | Counters | Zicntr, Zihpm |
+  | Bit manipulation | Zba, Zbb, Zbs, Zbc |
+  | Scalar cryptography | Zbkb, Zbkc, Zbkx, Zknd, Zkne, Zknh |
+  | Floating point | Zfa, Zfhmin |
+  | Code size | Zcb |
+  | Control flow | Zicond, Zicfilp |
+  | Cache blocks | Zicbom, Zicbop, Zicboz |
+  | Hints and waits | Zawrs, Zihintpause, Zihintntl |
+  | May-be-operations | Zimop, Zcmop |
+
+- **BEH-ISA-003** The machine must implement the M, S and U privilege modes,
+  Sv39 paging, PMP, and Sstc.
+- **BEH-ISA-004** Every encoding that is reserved, or belongs to an extension
+  the machine does not implement, must raise an illegal-instruction exception.
+- **BEH-ISA-005** The extension set is fixed. It must not vary with machine
+  configuration: there is one mym machine.
+- **BEH-ISA-006** Zicfilp must behave as ratified. The landing-pad enable bits
+  are writable and are clear at reset.
+
+Planned for later and not part of this specification: V, H, Sv48, Zicfiss, Zkr.
+Zkr needs a design for its entropy source that does not break
+[determinism](#determinism).
+
+## Implementation-defined choices
+
+- **BEH-ARCH-001** Misaligned loads and stores must succeed without a trap.
+- **BEH-ARCH-002** The machine is little-endian only. `mstatus.MBE`, `SBE` and
+  `UBE` must read as zero and ignore writes.
+- **BEH-ARCH-003** `cycle` and `instret` must both equal the hart's count of
+  **retired instructions**. Zihpm event counters must read as zero.
+- **BEH-ARCH-004** The machine must not update page-table accessed and dirty
+  bits. An access that needs a bit set raises a page fault (Svade behaviour).
+- **BEH-ARCH-005** Address-space identifiers are not implemented. `satp.ASID`
+  must read as zero.
+- **BEH-ARCH-006** RISC-V debug mode and trigger CSRs are not implemented. A
+  guest `ebreak` must trap to the guest as an ordinary breakpoint exception.
+- **BEH-ARCH-007** Guest traps, including illegal instructions and faults taken
+  inside trap handlers, must be delivered to the guest as specified. They never
+  stop the machine by themselves.
+
+## Floating point
+
+Guest floating point executes on the host FPU
+([ADR-0002](../adr/0002-floating-point-uses-host-arithmetic.md)).
+
+- **BEH-FP-001** Under round-to-nearest-even, add, subtract, multiply, divide,
+  square root and conversions must give IEEE 754 correct results.
+- **BEH-FP-002** Float-to-integer conversions must honour their static rounding
+  mode and must give the results RISC-V specifies for out-of-range and NaN
+  inputs.
+- **BEH-FP-003** NaN-boxing of narrower values in 64-bit registers, comparisons,
+  sign injection, classify and moves must be exact.
+- **BEH-FP-004** `frm` and `fflags` must be readable and writable, and must hold
+  the value last written by the guest until an instruction updates them.
+- **BEH-FP-005** The following are best effort and guests must not rely on them:
+  the dynamic rounding mode in `frm`; static rounding modes other than
+  round-to-nearest-even on arithmetic; accrued exception flags in `fflags`; NaN
+  payloads and canonicalisation; single-rounding fused multiply-add on a host
+  without it.
+
+## Atomics and memory ordering
+
+- **BEH-ATOM-001** AMO instructions must be atomic with respect to every other
+  hart.
+- **BEH-ATOM-002** A store-conditional must succeed only if the addressed
+  memory holds the value the paired load-reserved read, and the store must be
+  atomic with that comparison
+  ([ADR-0004](../adr/0004-lr-sc-emulated-with-compare-and-swap.md)).
+- **BEH-ATOM-003** A store-conditional with no valid reservation, or to an
+  address other than the reserved one, must fail. A trap or a second
+  load-reserved must clear the reservation.
+- **BEH-ATOM-004** Ordinary loads and stores must provide a memory model at
+  least as strong as RVWMO. The machine does not claim Ztso.
+
+## Determinism
+
+- **BEH-DET-001** Which **tier** executed an instruction must never be visible
+  to the guest or change any machine state the guest or frontend can observe.
+- **BEH-DET-002** A machine with one hart must be deterministic: the same
+  configuration, images and sequence of frontend operations must produce the
+  same machine state at every slice boundary, on every host. The floating-point
+  items in BEH-FP-005 are excluded, and for those the guarantee holds only
+  between hosts of the same architecture.
+- **BEH-DET-003** The machine must never read the host clock, host entropy, or
+  any other host state that varies between runs, on the guest's behalf.
+- **BEH-DET-004** In a machine with several harts, each hart must be
+  deterministic given the values it reads from memory and the interrupts it
+  receives. The interleaving between harts is unspecified
+  ([ADR-0003](../adr/0003-harts-run-on-parallel-host-threads.md)).
+
+## Time
+
+- **BEH-TIME-001** Guest time must advance only as a function of retired
+  instructions and frontend requests, never host time.
+- **BEH-TIME-002** The guest timer has a nominal frequency of 10 MHz, reported
+  in the device tree. One tick passes per *R* retired instructions, where *R* is
+  set at machine creation and defaults to 100.
+- **BEH-TIME-003** Guest time advances in **slices**. For a slice of *T* ticks
+  every hart receives a budget of *T × R* retired instructions.
+- **BEH-TIME-004** Within a slice, a hart must read the time as the slice's
+  start time plus its own retired instructions in the slice divided by *R*. A
+  hart's timer interrupt therefore becomes pending at a fixed retired-instruction
+  count on that hart.
+- **BEH-TIME-005** A hart waiting in WFI consumes its budget without retiring
+  instructions: its time jumps to its next timer deadline or to the end of the
+  slice, whichever comes first.
+- **BEH-TIME-006** Frontend input and external interrupts caused by it must
+  take effect only at a slice boundary.
+- **BEH-TIME-007** An inter-hart software interrupt becomes pending on the
+  target hart at an unspecified point no later than the end of the slice in
+  which it was raised.
+
+## Slices and stopping
+
+- **BEH-RUN-001** A slice must end with exactly one **stop reason**:
+
+  | Stop reason | Meaning |
+  |---|---|
+  | Budget exhausted | Every hart used its budget. |
+  | Idle | Every hart is in WFI and none has a timer deadline pending. |
+  | Breakpoint | A hart reached a frontend breakpoint or finished a single step. |
+  | Power-off | The guest requested power-off; carries the guest's exit code. |
+  | Reset | The guest requested a reset. |
+  | Stop requested | The frontend asked the slice to end early. |
+  | Fatal error | The machine cannot continue. This is a mym defect, never a guest error. |
+
+- **BEH-RUN-002** When a slice ends early, every hart must be stopped at an
+  instruction boundary, and the slice's unused time must not have passed.
+- **BEH-RUN-003** After power-off or a fatal error the machine must refuse to
+  run further slices. After a reset stop reason the machine is in its reset
+  state with its images reloaded.
+
+## Reset and boot
+
+- **BEH-BOOT-001** The frontend supplies one or more **images** before the
+  first slice: ELF files, or raw bytes at a stated address. The entry point is
+  the entry of the first ELF image unless the frontend states one.
+- **BEH-BOOT-002** At reset every hart must be in M-mode with its program
+  counter at the entry point, `a0` holding its hart id, and `a1` holding the
+  address of a flattened device tree. Other registers and CSRs hold their
+  specified reset values, or zero where the specification leaves them open.
+- **BEH-BOOT-003** The device tree must be generated by mym from the machine's
+  configuration and must describe every device present, the memory size, the
+  hart count, the timer frequency and the ISA string.
+- **BEH-BOOT-004** mym contains no firmware and no SBI implementation.
+  Everything that runs in the machine is a guest-supplied image.
+- **BEH-BOOT-005** Stock OpenSBI and a stock Linux kernel, configured and built
+  for mym's device tree with no source patches, must boot to a shell.
+
+## Memory map
+
+Addresses follow the QEMU `virt` machine for the standard devices. The map is
+fixed and not configurable.
+
+| Base | Size | Device | Interrupt |
+|---|---|---|---|
+| `0x0010_0000` | `0x1000` | Power and reset | none |
+| `0x0200_0000` | `0x1_0000` | CLINT | per-hart timer and software |
+| `0x0c00_0000` | `0x60_0000` | PLIC | per-hart external |
+| `0x1000_0000` | `0x100` | UART | PLIC 10 |
+| `0x1000_1000` | 8 × `0x1000` | virtio-mmio slots | PLIC 1 to 8 |
+| `0x1100_0000` | `0x1000` | Input | PLIC 12 |
+| `0x4000_0000` | up to `0x1000_0000` | Framebuffer | none |
+| `0x8000_0000` | configured | RAM | none |
+
+- **BEH-MEM-001** The machine must place devices at the addresses above.
+- **BEH-MEM-002** An access to an address with no device and no RAM must raise
+  the access-fault exception for that kind of access.
+- **BEH-MEM-003** RAM size is set at machine creation in whole mebibytes, from
+  1 MiB to 64 GiB, and defaults to 256 MiB. RAM reads as zero at reset.
+
+## Devices
+
+Devices are modelled inside the machine. The frontend supplies only the far end
+of each: bytes, events and files.
+
+### Power and reset
+
+- **BEH-DEV-001** The device must be compatible with the `sifive,test1` syscon
+  device as used by stock Linux for power-off and reboot: a 32-bit write of
+  `0x5555` powers off with exit code 0, `0x3333` with a code in the upper 16
+  bits powers off with that code, and `0x7777` resets.
+
+### CLINT
+
+- **BEH-DEV-010** The device must provide `msip`, `mtimecmp` per hart and
+  `mtime` at the SiFive CLINT register layout. `mtime` reads follow
+  BEH-TIME-004.
+
+### PLIC
+
+- **BEH-DEV-020** The device must implement the RISC-V PLIC specification with
+  an M-mode and an S-mode context per hart.
+
+### UART
+
+- **BEH-DEV-030** The device must be a 16550-compatible UART that stock Linux
+  drives as `ns16550a`.
+- **BEH-DEV-031** Bytes the guest transmits must be delivered to the frontend
+  in order and without loss. Bytes the frontend supplies become receivable at
+  the next slice boundary. Baud-rate settings are accepted and have no effect.
+
+### Framebuffer
+
+- **BEH-DEV-040** When present, the framebuffer is a plain memory region of
+  `width × height` 32-bit XRGB pixels, row by row from the top left, with no
+  padding. Resolution is set at machine creation.
+- **BEH-DEV-041** It must be described in the device tree as a
+  `simple-framebuffer` so that stock Linux can draw to it without a new driver.
+- **BEH-DEV-042** It has no control registers, no interrupt, and no
+  synchronisation. A frontend may read it at any time and may see a partly
+  drawn frame.
+
+### Input
+
+- **BEH-DEV-050** When present, the input device must be compatible with the
+  Goldfish events device that stock Linux drives through the
+  `google,goldfish-events-keypad` device-tree binding.
+- **BEH-DEV-051** It must advertise key, relative-pointer and absolute-pointer
+  capabilities, and deliver each frontend event as a type, code and value using
+  Linux input event numbering.
+- **BEH-DEV-052** Events must be delivered in the order the frontend supplied
+  them. Events supplied while the device's queue is full are dropped and the
+  frontend is told.
+
+### Block storage
+
+- **BEH-DEV-060** When configured, a virtio block device over virtio-mmio must
+  expose a host file named by the frontend, read-only or read-write as
+  configured.
+
+Later devices, not specified yet: audio, networking, a real-time clock, and a
+GPU-backed display.
+
+## Security
+
+- **BEH-SEC-001** Guest code is untrusted. No guest behaviour may cause the
+  machine process to read or write host memory outside the machine's own state,
+  to access host files other than a configured block-device file, or to execute
+  host code not generated by mym.
+- **BEH-SEC-002** A guest must not be able to crash or hang the machine
+  process. A slice must always end within a bounded time of its budget being
+  exhausted or a stop being requested.
+
+## Deviations
+
+Every place mym knowingly differs from the RISC-V specifications:
+
+| Deviation | Requirement | Decision |
+|---|---|---|
+| Floating-point rounding modes, exception flags and NaN payloads are best effort | BEH-FP-005 | [ADR-0002](../adr/0002-floating-point-uses-host-arithmetic.md) |
+| Store-conditional can succeed after another hart changed the value and changed it back | BEH-ATOM-002 | [ADR-0004](../adr/0004-lr-sc-emulated-with-compare-and-swap.md) |
+| Each hart sees its own view of time within a slice, so harts can briefly disagree about `mtime` | BEH-TIME-004 | [ADR-0003](../adr/0003-harts-run-on-parallel-host-threads.md) |
