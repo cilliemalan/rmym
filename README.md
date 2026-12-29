@@ -98,6 +98,7 @@ not stable before version 1.0.
 | Unit tests | `./build/debug/bin/mymtest` |
 | Command line | `python3 tests/cli_test.py build/debug/bin/mym` |
 | Upstream ISA suite and differential tests against Spike | see below |
+| riscv-arch-test | see [`tests/guest/act`](tests/guest/act/README.md) |
 | Requirements no test cites | `python3 scripts/requirement_coverage.py` |
 
 The guest tests build the upstream riscv-tests suite and mym's own guest
@@ -111,7 +112,8 @@ cmake --build --preset release --target mym-guest-tests
 ```
 
 Tests that are not run, or not compared, are listed with their reasons in
-[`tests/guest/exclusions.txt`](tests/guest/exclusions.txt).
+[`tests/guest/exclusions.txt`](tests/guest/exclusions.txt), and for
+riscv-arch-test in [`tests/guest/act/exclusions.txt`](tests/guest/act/exclusions.txt).
 
 ## Layout
 
