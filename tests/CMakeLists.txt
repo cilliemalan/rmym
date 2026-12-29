@@ -1,0 +1,34 @@
+include(FetchContent)
+
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+
+# Uses an installed googletest when there is one, and downloads it otherwise.
+FetchContent_Declare(googletest
+    URL https://github.com/google/googletest/releases/download/v1.18.0/googletest-1.18.0.tar.gz
+    URL_HASH SHA256=6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5
+    SYSTEM
+    FIND_PACKAGE_ARGS NAMES GTest)
+FetchContent_MakeAvailable(googletest)
+
+# The C API is compiled in rather than linked from libmym. Linking both libmym
+# and mymcore would put two copies of the core in one process.
+add_executable(mymtest
+    capi_test.cpp
+    header_c99_test.c
+    machine_test.cpp
+    version_test.cpp
+    "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp")
+
+mym_configure_target(mymtest)
+
+set_target_properties(mymtest PROPERTIES
+    C_STANDARD 99
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF)
+target_include_directories(mymtest PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_compile_definitions(mymtest PRIVATE
+    MYM_STATIC
+    MYM_EXPECTED_VERSION="${PROJECT_VERSION}")
+target_link_libraries(mymtest PRIVATE mymcore GTest::gtest_main)

@@ -1,0 +1,9 @@
+#include "core/version.hpp"
+
+namespace mym {
+
+const char* version() noexcept {
+    return "@PROJECT_VERSION@";
+}
+
+} // namespace mym

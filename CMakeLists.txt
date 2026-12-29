@@ -1,0 +1,34 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(mym
+    VERSION 0.1.0
+    DESCRIPTION "RISC-V machine emulator"
+    LANGUAGES C CXX)
+
+option(MYM_BUILD_TESTS "Build the mymtest executable" ${PROJECT_IS_TOP_LEVEL})
+option(MYM_WARNINGS_AS_ERRORS "Treat warnings in mym's own code as errors" OFF)
+option(MYM_SANITIZE "Build with address and undefined-behaviour sanitizers (GCC/Clang)" OFF)
+
+if(PROJECT_IS_TOP_LEVEL)
+    # Put the executables and the DLL side by side: Windows has no rpath.
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+endif()
+
+if(MYM_SANITIZE)
+    if(MSVC)
+        message(FATAL_ERROR "MYM_SANITIZE supports GCC and Clang only")
+    endif()
+    # Directory-wide, so that googletest is instrumented too.
+    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+include(cmake/MymTarget.cmake)
+
+add_subdirectory(src/core)
+add_subdirectory(src/capi)
+add_subdirectory(src/cli)
+
+if(MYM_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
