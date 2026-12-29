@@ -8,9 +8,9 @@ namespace mym {
 /// (BEH-DEV-010): a software-interrupt bit and a timer comparator per hart,
 /// and the timer.
 ///
-/// The state lives in the harts. `mtime` is the reading hart's own view of
-/// time (BEH-TIME-004) and cannot be written: guest time is a function of
-/// retired instructions only (BEH-TIME-001).
+/// The state lives in the harts. `mtime` is the accessing hart's own view of
+/// time (BEH-TIME-004). A guest may set it; it then advances from the value
+/// written, still only as instructions retire (BEH-TIME-001).
 ///
 /// Milestone 1: one hart, so every register belongs to the accessing hart.
 class Clint final : public Device {

@@ -56,6 +56,7 @@ void Hart::reset(u64 entry, u64 device_tree) noexcept {
     mseccfg = 0;
     minstret_offset = 0;
     mcycle_offset = 0;
+    mtime_offset = 0;
     mtimecmp = 0;
     msip = false;
     meip = false;
@@ -78,7 +79,14 @@ void Hart::flush_tlb() noexcept {
 u64 Hart::timer_deadline() const noexcept {
     const u64 per_tick = instructions_per_tick_;
     const u64 never = std::numeric_limits<u64>::max();
-    return mtimecmp > never / per_tick ? never : mtimecmp * per_tick;
+    const u64 now = mtime();
+    if (now >= mtimecmp) {
+        return 0;
+    }
+    // The clock value at the start of the tick in which mtime reaches mtimecmp.
+    const u64 tick = clock / per_tick;
+    const u64 remaining = mtimecmp - now;
+    return remaining > never / per_tick - tick ? never : (tick + remaining) * per_tick;
 }
 
 void Hart::skip_to(u64 clock_value) noexcept {

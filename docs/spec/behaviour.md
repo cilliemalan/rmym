@@ -230,8 +230,8 @@ of each: bytes, events and files.
 
 - **BEH-DEV-010** The device must provide `msip`, `mtimecmp` per hart and
   `mtime` at the SiFive CLINT register layout. `mtime` reads follow
-  BEH-TIME-004. Writes to `mtime` are ignored: guest time cannot be
-  set by the guest (BEH-TIME-001).
+  BEH-TIME-004. A guest may write `mtime`; it then advances from the
+  value written, still only as instructions retire (BEH-TIME-001).
 
 ### PLIC
 
