@@ -8,6 +8,8 @@ project(mym
 option(MYM_BUILD_TESTS "Build the mymtest executable" ${PROJECT_IS_TOP_LEVEL})
 option(MYM_WARNINGS_AS_ERRORS "Treat warnings in mym's own code as errors" OFF)
 option(MYM_SANITIZE "Build with address and undefined-behaviour sanitizers (GCC/Clang)" OFF)
+option(MYM_SANITIZE_THREAD "Build with the thread sanitizer (GCC/Clang)" OFF)
+option(MYM_GUEST_TESTS "Add targets that build and run the guest test programs (Linux)" OFF)
 
 if(PROJECT_IS_TOP_LEVEL)
     # Put the executables and the DLL side by side: Windows has no rpath.
@@ -23,6 +25,14 @@ if(MYM_SANITIZE)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
+if(MYM_SANITIZE_THREAD)
+    if(MSVC OR MYM_SANITIZE)
+        message(FATAL_ERROR "MYM_SANITIZE_THREAD supports GCC and Clang only, without MYM_SANITIZE")
+    endif()
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+endif()
+
 include(cmake/MymTarget.cmake)
 
 add_subdirectory(src/core)
@@ -31,4 +41,7 @@ add_subdirectory(src/cli)
 
 if(MYM_BUILD_TESTS)
     add_subdirectory(tests)
+    if(MYM_GUEST_TESTS)
+        add_subdirectory(tests/guest)
+    endif()
 endif()

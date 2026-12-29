@@ -31,6 +31,12 @@
       "cacheVariables": { "MYM_SANITIZE": "ON" }
     },
     {
+      "name": "tsan",
+      "displayName": "Debug with the thread sanitizer",
+      "inherits": "debug",
+      "cacheVariables": { "MYM_SANITIZE_THREAD": "ON" }
+    },
+    {
       "name": "msvc",
       "displayName": "Debug with MSVC (run from a Visual Studio developer prompt)",
       "inherits": "debug",
@@ -45,6 +51,7 @@
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
     { "name": "asan", "configurePreset": "asan" },
+    { "name": "tsan", "configurePreset": "tsan" },
     { "name": "msvc", "configurePreset": "msvc" }
   ]
 }

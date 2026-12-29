@@ -16,8 +16,15 @@ FetchContent_MakeAvailable(googletest)
 # and mymcore would put two copies of the core in one process.
 add_executable(mymtest
     capi_test.cpp
+    devices_test.cpp
+    elf_test.cpp
+    fdt_test.cpp
+    fp_test.cpp
+    guest_code.hpp
     header_c99_test.c
+    interpreter_test.cpp
     machine_test.cpp
+    rvc_test.cpp
     version_test.cpp
     "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp")
 
@@ -31,4 +38,11 @@ target_include_directories(mymtest PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_compile_definitions(mymtest PRIVATE
     MYM_STATIC
     MYM_EXPECTED_VERSION="${PROJECT_VERSION}")
-target_link_libraries(mymtest PRIVATE mymcore GTest::gtest_main)
+find_package(Threads REQUIRED)
+target_link_libraries(mymtest PRIVATE mymcore GTest::gtest_main Threads::Threads)
+
+# mymharness: runs guest test programs for the ISA suites and the differential
+# tests. Like mymtest it links the core directly.
+add_executable(mymharness tools/mymharness.cpp)
+mym_configure_target(mymharness)
+target_link_libraries(mymharness PRIVATE mymcore)
