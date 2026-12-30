@@ -54,6 +54,12 @@ An `lpad` instruction, where a guest that enables Zicfilp requires its indirect 
 The guest code reachable by direct branches from one entry point. The unit the JIT compiles.
 _Avoid_: Block, trace, translation unit
 
+**Translation context**:
+What compiled code assumes of a hart: its privilege mode, where the page the code came from is in physical memory, and the CSR state the code relied on. Code compiled under one is never run under another.
+
+**Code cache**:
+The memory that holds compiled code. It has a fixed size, and when it fills, all of it is discarded.
+
 **Image**:
 Guest code or data that the frontend loads into a machine's memory before the first slice.
 _Avoid_: ROM, binary, payload

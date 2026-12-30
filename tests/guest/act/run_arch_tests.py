@@ -127,8 +127,8 @@ def main() -> int:
     parser.add_argument(
         "--tier",
         choices=("auto", "interpreter", "jit"),
-        default="auto",
-        help="the tier policy to run under (default: auto); run once for each the host has (VER-SUITE-005)",
+        action="append",
+        help="a tier policy to run under; may be repeated (default: every one this mym has, VER-SUITE-005)",
     )
     parser.add_argument("--timeout", type=int, default=60, help="seconds allowed per test (default: 60)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="tests run at once (default: all CPUs)")
@@ -152,8 +152,33 @@ def main() -> int:
                 return 2
             exclusions[name] = exclusion
 
+    tiers = arguments.tier or available_tiers(arguments.mym, elfs[0], arguments.timeout)
+    worst = 0
+    for tier in tiers:
+        worst = max(worst, run_tier(tier, elfs, exclusions, arguments))
+    return worst
+
+
+def available_tiers(mym: Path, elf: Path, seconds: int) -> list[str]:
+    """The tier policies that differ from one another on this host: all three
+    where mym has a JIT, and the interpreter alone where forcing the JIT is
+    refused (INT-CFG-003)."""
+    probe = subprocess.run(
+        [str(mym), "run", "--tier", "jit", str(elf)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        timeout=seconds,
+        check=False,
+    )
+    if probe.returncode == 125 and b"unsupported" in probe.stderr:
+        return ["interpreter"]
+    return ["interpreter", "auto", "jit"]
+
+
+def run_tier(tier: str, elfs: list[Path], exclusions: dict, arguments: argparse.Namespace) -> int:
     with ThreadPoolExecutor(max_workers=max(arguments.jobs, 1)) as pool:
-        results = list(pool.map(lambda elf: run_one(elf, arguments.mym, arguments.tier, arguments.timeout), elfs))
+        results = list(pool.map(lambda elf: run_one(elf, arguments.mym, tier, arguments.timeout), elfs))
 
     passed = [r for r in results if r.passed]
     failed = [r for r in results if not r.passed]
@@ -176,7 +201,7 @@ def main() -> int:
         print(f"NOTE exclusion {name} matches no ELF")
 
     print(
-        f"{len(results)} tests under {arguments.tier}: {len(passed)} passed, {len(failed)} failed "
+        f"{len(results)} tests under {tier}: {len(passed)} passed, {len(failed)} failed "
         f"({len(excluded)} excluded, {len(unexpected)} unexpected)"
     )
     return 1 if unexpected else 0

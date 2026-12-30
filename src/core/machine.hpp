@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -33,14 +34,28 @@ struct MachineConfig {
     TierPolicy tier_policy = TierPolicy::automatic;
     /// Background compilation threads; 0 derives it from the host.
     u32 jit_threads = 0;
+    /// How many times execution arrives at an address before the region
+    /// there is compiled (IMP-JIT-002); 0 is the default. Not part of the C
+    /// API: it is for tests and tools, which set it low (VER-TIER-002).
+    u32 jit_threshold = 0;
+    /// The size of the code cache in KiB (IMP-JIT-024); 0 is the default.
+    /// For tests, as above.
+    u32 jit_cache_kib = 0;
 };
 
 /// Whether this build has a JIT backend for this host. Where it has none the
 /// interpreter runs everything, which is a supported configuration
 /// (IMP-JIT-012), and `jit_forced` is refused (INT-CFG-003).
 constexpr bool has_jit() noexcept {
+#if defined(MYM_JIT)
+    return true;
+#else
     return false;
+#endif
 }
+
+/// The default of MachineConfig::jit_threshold.
+inline constexpr u32 default_jit_threshold = 64;
 
 /// Why a slice ended (BEH-RUN-001).
 enum class StopReason : u32 {
@@ -99,7 +114,8 @@ inline constexpr std::size_t buffer_limit = std::size_t{1} << 20;
 
 /// An emulated RISC-V machine: harts, memory and devices.
 ///
-/// One hart, run on the caller's thread by the interpreter.
+/// One hart, run on the caller's thread, by the interpreter and, where the
+/// tier policy and the host allow, by compiled code.
 ///
 /// Operations that are refused throw Error and leave the machine unchanged.
 /// Apart from request_stop, a machine is used by one thread at a time
@@ -109,6 +125,7 @@ public:
     /// Throws Error if the configuration is out of range (invalid_argument) or
     /// asks for something this build cannot do (unsupported).
     explicit Machine(const MachineConfig& config = {});
+    ~Machine();
 
     Machine(const Machine&) = delete;
     Machine& operator=(const Machine&) = delete;
@@ -194,6 +211,8 @@ public:
     /// Direct access for tests and tools that link the core.
     Hart& hart(u32 index);
     Bus& bus() noexcept { return bus_; }
+    /// The JIT, or null if the interpreter runs everything.
+    jit::Jit* jit() noexcept { return jit_.get(); }
 
 private:
     enum class State {
@@ -229,6 +248,8 @@ private:
     Power power_;
     Hart hart_;
     Plic plic_;
+    /// Null if the interpreter runs everything.
+    std::unique_ptr<jit::Jit> jit_;
 
     std::vector<u8> device_tree_;
     u64 device_tree_address_ = 0;

@@ -13,8 +13,9 @@ is specified in [`docs/spec`](docs/spec); the words it uses are in
 
 ## Status
 
-Milestones 1 and 2 of four are implemented (see
-[`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)):
+Milestones 1 to 3 of four are implemented (see
+[`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)),
+except that the JIT of milestone 3 has a backend for x86-64 hosts only so far:
 
 - An interpreter for RV64GC in M, S and U modes, with Sv39 paging, PMP and
   Sstc, and the bit-manipulation, scalar cryptography, Zfa, Zfhmin, Zcb,
@@ -27,17 +28,27 @@ Milestones 1 and 2 of four are implemented (see
   instruction trace; `mym run`; and `mym serve`, which hosts a machine for
   another program over a control protocol.
 
-Stock OpenSBI and a stock Linux kernel boot to a shell in under a second.
+- A JIT for x86-64 hosts: guest code that runs often is compiled, a region at
+  a time, on background threads, and the interpreter runs the rest. Which of
+  the two ran an instruction cannot be told from inside the machine or from
+  its state, which is tested by comparing state digests between tier policies
+  on every guest program and on random ones. On other hosts the interpreter
+  runs everything.
 
-Still to come: the JIT, several harts, snapshots, and the framebuffer, input
-and block devices. What the JIT is to be built on and measured against is in
-place: one decoder for both tiers, benchmarks, and the comparison of machine
-states by digest between tier policies, hosts and runs.
+Stock OpenSBI and a stock Linux kernel boot to a shell in under a second.
+Integer code runs at about nine times the interpreter's speed under the JIT,
+and floating-point code at about four times
+([`docs/spec/verification.md`](docs/spec/verification.md#benchmarks) has the
+figures).
+
+Still to come: an AArch64 backend for the JIT, several harts, snapshots, and
+the framebuffer, input and block devices.
 
 ## Building
 
 You need CMake 3.25 or later, Ninja and a C++20 compiler. The first configure
-downloads googletest unless it is already installed.
+downloads googletest unless it is already installed, and, on an x86-64 host,
+asmjit, which the JIT assembles with. `-DMYM_JIT=OFF` builds without the JIT.
 
 ```sh
 cmake --preset debug
@@ -67,7 +78,8 @@ To use another compiler, set `CC` and `CXX` when first configuring.
 `mym run` loads the images into a machine, connects the guest's UART to
 standard input and output, and runs until the guest powers off. It exits with
 the guest's exit code, or with 125 if mym itself fails. `mym --help` lists the
-options.
+options, among them `--tier`, which chooses between the interpreter, the JIT
+for everything, and the default of compiling what runs often.
 
 A guest is built for mym, not for another machine: it is linked to run from
 `0x8000_0000`, starts in M-mode with the hart id in `a0` and the address of the
@@ -126,6 +138,7 @@ client.
 | Upstream ISA suite, differential tests against Spike, state digests, test kernel | see below |
 | riscv-arch-test | see [`tests/guest/act`](tests/guest/act/README.md) |
 | Linux boot | see [`tests/guest/linux`](tests/guest/linux/README.md) |
+| Random programs under every tier policy | `./build/release/bin/mymharness random --seeds 1000` |
 | Fuzzing | `cmake --preset fuzz && cmake --build --preset fuzz`, then see [`tests/fuzz`](tests/fuzz/CMakeLists.txt) |
 | Benchmarks | `cmake --build --preset release --target mym-benchmarks`, with the guest tests configured |
 | Requirements no test cites | `python3 scripts/requirement_coverage.py` |

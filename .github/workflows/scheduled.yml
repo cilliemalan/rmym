@@ -57,12 +57,13 @@ jobs:
       - name: Configure
         run: cmake --preset fuzz
       - name: Build
-        run: cmake --build --preset fuzz --target fuzz_decode fuzz_elf fuzz_guest fuzz_protocol
+        run: cmake --build --preset fuzz --target fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_tiers
       - name: Fuzz
         run: |
           python3 tests/fuzz/make_seeds.py corpus
           mkdir findings
-          for target in fuzz_decode fuzz_elf fuzz_guest fuzz_protocol; do
+          for target in fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_tiers; do
+            mkdir -p corpus/$target
             echo "::group::$target"
             ./build/fuzz/bin/$target -max_total_time=180 -timeout=20 -print_final_stats=1 \
               -artifact_prefix="findings/$target-" corpus/$target
@@ -143,6 +144,15 @@ jobs:
         run: >
           $PYTHON tests/guest/linux/boot_test.py
           ./build/release/bin/mym linux-out/fw_jump.elf linux-out/Image
+      # And with everything compiled before it runs, where the host has a JIT.
+      - name: Boot Linux with the JIT forced
+        if: ${{ !cancelled() }}
+        run: |
+          if ./build/release/bin/mymharness tiers | grep -qx jit; then
+            $PYTHON tests/guest/linux/boot_test.py \
+              ./build/release/bin/mym linux-out/fw_jump.elf linux-out/Image \
+              --mym-option=--tier --mym-option=jit
+          fi
       - uses: actions/download-artifact@v8
         if: ${{ !cancelled() }}
         with:
@@ -166,16 +176,23 @@ jobs:
           name: benchmarks-${{ matrix.name }}
           path: benchmarks.json
           retention-days: 90
-      # The state digests of long runs, for the job below to compare between
-      # hosts (VER-DET-001): the Linux boot and the integer benchmarks.
+      # The state digests of long runs: the Linux boot and the integer and
+      # memory benchmarks. Every tier policy the host has must give the same
+      # ones (VER-TIER-001), and the job below compares them between hosts
+      # (VER-DET-001).
       - name: State digests
         if: ${{ !cancelled() }}
         run: |
-          {
-            ./build/release/bin/mymharness digest linux-out/fw_jump.elf --raw 0x80200000=linux-out/Image --ticks 2000000
-            ./build/release/bin/mymharness digest bench-out/integer
-            ./build/release/bin/mymharness digest bench-out/memory
-          } | tee digests.txt
+          for tier in $(./build/release/bin/mymharness tiers); do
+            echo "== $tier"
+            {
+              ./build/release/bin/mymharness digest linux-out/fw_jump.elf --raw 0x80200000=linux-out/Image --ticks 2000000 --tier $tier
+              ./build/release/bin/mymharness digest bench-out/integer --tier $tier
+              ./build/release/bin/mymharness digest bench-out/memory --tier $tier
+            } | tee digests-$tier.txt
+            diff digests-interpreter.txt digests-$tier.txt
+          done
+          cp digests-interpreter.txt digests.txt
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

@@ -160,9 +160,11 @@ TEST(Session, CreatesOneMachine) {
         status(session, Type::create, Payload().u32(1).u32(100).u64(0).u32(MYM_TIER_AUTO).u32(0)),
         MYM_ERROR_INVALID_ARGUMENT)
         << "no RAM";
-    EXPECT_EQ(status(session, Type::create,
-                     Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_JIT_FORCED).u32(0)),
-              MYM_ERROR_UNSUPPORTED);
+    if (!mym::has_jit()) { // INT-CFG-003
+        EXPECT_EQ(status(session, Type::create,
+                         Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_JIT_FORCED).u32(0)),
+                  MYM_ERROR_UNSUPPORTED);
+    }
     EXPECT_EQ(status(session, Type::create, Payload().u32(1).u32(100).u64(1).u32(~0u).u32(0)),
               MYM_ERROR_INVALID_ARGUMENT)
         << "a tier policy no enumeration can hold";

@@ -39,7 +39,9 @@ between them at any instruction boundary.
   structure with a fixed layout that both tiers read and write directly.
   As built it is `HartState` in `src/core/hart.hpp`, a standard-layout
   structure that `Hart` extends, with the offsets that matter asserted at
-  compile time.
+  compile time. It also holds what compiled code reads that is not
+  architectural: the software TLBs, the jump cache, and the translation
+  context.
 - **IMP-SEAM-002** Compiled code may cache state in host registers inside a
   region, and must write it back before any point where the interpreter, a trap,
   or the frontend can observe the hart.
@@ -83,7 +85,12 @@ the table of instructions itself. No word is classified anywhere else
 The interpreter fetches an instruction, expands it through a table to its
 32-bit equivalent if it is compressed, has the decoder classify it, and
 switches on the answer; it decodes every instruction it executes and keeps no
-decoded cache. Its loop executes by itself the instructions that only compute
+decoded cache. The loop is compiled twice from one source. One form is the
+interpreter of a machine that has no JIT, or whose policy is
+`interpreter-only`: it runs to the stop point and pays for nothing else. The
+other is the interpreter of a hart that also runs compiled code, and returns
+where execution arrives somewhere that may have compiled code or is due some
+(IMP-JIT-002). Its loop executes by itself the instructions that only compute
 on registers, and the loads and stores that the TLB lets go straight to host
 memory. Everything else (a slow memory access, a CSR, an atomic, a privileged
 instruction, floating-point computation, a trap) is a call out of the loop,
@@ -133,11 +140,26 @@ software with the wrong flags, where the host's instruction is used.
   of privilege mode, of the mode data accesses use (`mstatus.MPRV`), or of SUM
   selects another TLB and flushes nothing. Writing `satp`, a PMP register or
   `mstatus.MXR`, and `sfence.vma`, flush them all.
+- **IMP-MEM-008** Instruction fetches have TLBs of their own, one for each
+  privilege mode, so that what a hart executes and what it loads and stores
+  never push each other out of a TLB.
+- **IMP-MEM-009** What the TLBs hold, and so when the page tables are next
+  consulted, must not depend on which tier ran, on whether compiled code
+  exists, or on whether the trace is on (BEH-DET-001, INT-DBG-005). A page
+  whose stores must be noticed, because code was compiled from it or the trace
+  logs them, is held in the TLB as writable all the same, marked so that a
+  store takes the slow path; the slow path then does what the fast path would
+  have, without translating the address again.
 
 As built, translation and protection are in `src/core/mmu.cpp`: the Sv39 walk,
 the PMP check, and the slow paths that fill the TLBs. A virtual address becomes
 a physical one there, and a physical address becomes a host address only in
-`Bus`, which checks it against the memory map. The PLIC drives two lines into
+`Bus`, which checks it against the memory map. A TLB entry holds the virtual
+address of its page as a tag for each kind of access, and what added to a
+virtual address in the page gives the host address of that byte. An access is
+on the fast path if the tag equals the page of the access's last byte, which
+one comparison settles, since an access that runs into the next page cannot
+match. Both tiers make that same comparison. The PLIC drives two lines into
 each hart, which the hart reads when the machine next evaluates interrupts.
 
 ## Trace
@@ -158,11 +180,13 @@ each hart, which the hart reads when the machine next evaluates interrupts.
 ### Regions and entry points
 
 - **IMP-JIT-001** The unit of compilation is a **region**: the guest code
-  reachable by direct branches from one **entry point**, within limits on size.
-- **IMP-JIT-002** The interpreter counts how often execution arrives at an
-  address by indirect jump, return or trap, and at backward-branch targets. An
-  address that passes a threshold becomes an entry point and its region is
-  queued for compilation.
+  reachable by direct branches from one **entry point**, within one page and
+  within a limit on the number of instructions
+  ([ADR-0008](../adr/0008-a-region-stays-in-its-page.md)).
+- **IMP-JIT-002** A hart counts how often execution arrives at an address by a
+  jump, a call, a return or a trap, at backward-branch targets, and where
+  compiled code leaves for an address that has none. An address that passes a
+  threshold becomes an entry point and its region is queued for compilation.
 - **IMP-JIT-003** A hart continues in the interpreter while a region compiles.
   It must never wait for compilation, except under the `jit-forced` policy.
 - **IMP-JIT-004** An indirect jump looks its target up in a table from guest
@@ -172,9 +196,19 @@ each hart, which the hart reads when the machine next evaluates interrupts.
   likely entry point and compile ahead of first use. Correctness must never
   depend on a guest having landing pads
   ([ADR-0005](../adr/0005-zicfilp-as-ratified.md)).
-- **IMP-JIT-006** A compiled entry is valid only for the translation context it
-  was compiled under: privilege mode, address-translation mode and root page
-  table, and any CSR state the compiled code assumed.
+- **IMP-JIT-006** A compiled entry is valid only for the **translation context**
+  it was compiled under: the privilege mode, where the page that holds the
+  code is in physical memory, and any CSR state the compiled code assumed. A
+  region checks all of it each time it is entered. The root page table is not
+  part of the context: a region is good for every address space that maps its
+  virtual page to the same physical page
+  ([ADR-0008](../adr/0008-a-region-stays-in-its-page.md)).
+- **IMP-JIT-007** Compiled code consults the software TLBs exactly as the
+  interpreter would have (IMP-MEM-009). A region runs only while the fetch TLB
+  holds its page, which is when the interpreter would fetch from it without
+  its slow path; an instruction the interpreter always takes its slow path to
+  fetch, because it reaches the end of its page, is left to the interpreter;
+  and a load or store takes the same fast or slow path in either tier.
 
 ### Code generation
 
@@ -193,15 +227,19 @@ each hart, which the hart reads when the machine next evaluates interrupts.
   operations so that the tiers agree on the same host.
 - **IMP-JIT-014** Store-conditional is a host compare-and-swap, and AMOs are host
   atomic instructions, in both tiers.
+- **IMP-JIT-015** An instruction the JIT has no code of its own for is executed
+  by the interpreter's own code for it, called from compiled code, and never
+  by a second implementation (IMP-SEAM-003).
 
 ### Runtime
 
 - **IMP-JIT-020** Compilation runs on a pool of background threads sized by the
   machine configuration.
-- **IMP-JIT-021** Compiled code decrements the hart's slice budget by the exact
-  number of instructions retired, and checks the budget, pending interrupts and
-  stop requests at every region entry and every backward branch. A hart
-  therefore leaves compiled code within a bounded number of instructions.
+- **IMP-JIT-021** Compiled code counts exactly the instructions it retires, and
+  checks the hart's stop point, through which the budget, interrupts that have
+  become deliverable and stop requests all reach it (IMP-INT-004), at every
+  region entry and every backward branch. A hart therefore leaves compiled
+  code within a bounded number of instructions.
 - **IMP-JIT-022** An interrupt is taken, and a slice budget expires, at the same
   retired-instruction count in either tier (BEH-DET-001). Where a check inside a
   region finds the budget would be exceeded before the next check, the hart
@@ -219,6 +257,62 @@ each hart, which the hart reads when the machine next evaluates interrupts.
 - **IMP-JIT-026** A trap raised inside compiled code must present exactly the
   architectural state of the trapping instruction's boundary.
 
+As built, the JIT is `src/core/jit`, and `src/core/tier.cpp` is how a hart
+moves between the tiers.
+
+A region is compiled in four steps. The front end (`frontend.cpp`) finds the
+instructions reachable from the entry point within the page, cuts them into
+blocks at branches and branch targets, and lowers each instruction to the
+intermediate representation (`ir.hpp`), whose operands are guest integer
+registers and constants. The optimiser (`optimize.cpp`) folds constants
+through each block. The register allocator, in the same file, gives host
+registers to the guest registers the region uses most, weighting uses inside
+loops; they are loaded where the region is entered and written back wherever
+it is left. The backend (`backend_x86_64.cpp`) emits position-independent
+machine code through asmjit, so a region can be compiled on any thread and
+placed in the code cache afterwards. A host with no backend is built with one
+that makes nothing (`backend_none.cpp`), so the front end and the optimiser
+are built and tested everywhere. AArch64 has no backend yet.
+
+Compiled code does itself what programs spend their time on: integer
+arithmetic including M and most of the bit-manipulation extensions, loads and
+stores through the TLB, branches, jumps, and floating-point loads, stores,
+addition, subtraction, multiplication and division. It calls the
+interpreter's floating-point function for the rest of floating point, which
+cannot trap once the translation context says floating point is on. Anything
+else (a CSR, an atomic, a privileged instruction, a load or store that
+misses the TLB) it hands to the interpreter one instruction at a time
+(IMP-JIT-015): it writes back the registers it holds, the interpreter
+executes the instruction on the hart's state, and compiled code reads its
+registers again and goes on, unless the instruction trapped, moved the stop
+point to the present, flushed the TLBs, changed the translation context or
+retired compiled code, in which case the hart leaves compiled code with its
+state already complete (IMP-JIT-026).
+
+Every block begins by comparing the clock, plus the number of instructions in
+the block, with the stop point. If the block does not fit, the hart leaves
+before it and the interpreter finishes the slice (IMP-JIT-022); so a slice
+ends, and an interrupt is taken, on the same instruction in either tier.
+
+The runtime (`jit.cpp`) keeps the code cache, one block of executable memory
+from `src/core/host` that is never writable and executable at once; the table
+from an address, its translation context and its physical page to compiled
+code; and the threads that compile. A hart finds compiled code through its
+jump cache, which compiled code also uses for indirect jumps (IMP-JIT-004),
+and failing that through the table. A jump out of a region to a known address
+goes through a link, a pointer that leads back to the hart until the hart has
+found the target's compiled code and from then on straight to it. Publishing a
+region, resolving a link and discarding the cache are done by the hart's own
+thread between visits to compiled code, which is what makes them atomic with
+respect to it (IMP-JIT-023) while there is one hart; milestone 4 must make
+them so between harts.
+
+Under `auto` a region is compiled once execution has arrived at its entry
+point 64 times, which on the Linux boot is the threshold that costs least.
+Under `jit-forced` every address a hart reaches without compiled code is
+compiled there and then, and the interpreter runs only what cannot be
+compiled and what is left of a slice too short for the next block.
+
 ### Invalidation
 
 - **IMP-INV-001** Compiled code and decoded-instruction caches are invalidated
@@ -232,6 +326,18 @@ each hart, which the hart reads when the machine next evaluates interrupts.
   snapshot restore invalidate in the same way.
 - **IMP-INV-004** A change of translation context selects a different set of
   compiled entries (IMP-JIT-006) and need not discard any.
+
+As built, the runtime records, for each page of RAM that compiled code was
+made from, which of its bytes the code was made from. Stores to such a page
+take the slow path (IMP-MEM-009), which retires every region of the page if
+the store touches one of those bytes, or if a region is still being compiled
+from the page; a store elsewhere in the page, to data that shares it with
+code, retires nothing. Retiring a region takes it out of the table, turns the
+links that led to it back to the hart, and makes every hart forget its jump
+cache and leave compiled code; the region's memory is reclaimed when the
+cache is next discarded. A page whose code is retired again and again is one
+the guest keeps writing its code in, and under `auto` is left to the
+interpreter. A machine reset discards the whole cache.
 
 ## Threads and slices
 
@@ -287,7 +393,9 @@ each hart, which the hart reads when the machine next evaluates interrupts.
 Each milestone ends with its verification pillars passing on all supported
 hosts.
 
-Status: milestones 1 and 2 are implemented. Milestones 3 and 4 are not started.
+Status: milestones 1, 2 and 3 are implemented, except that milestone 3 has no
+AArch64 backend yet: on an AArch64 host the interpreter runs everything
+(IMP-JIT-012). Milestone 4 is not started.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
    and Zicfilp. RAM, CLINT, UART, power and reset. ELF loading, the C API for

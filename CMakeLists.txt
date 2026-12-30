@@ -9,6 +9,7 @@ option(MYM_BUILD_TESTS "Build the mymtest executable" ${PROJECT_IS_TOP_LEVEL})
 option(MYM_WARNINGS_AS_ERRORS "Treat warnings in mym's own code as errors" OFF)
 option(MYM_SANITIZE "Build with address and undefined-behaviour sanitizers (GCC/Clang)" OFF)
 option(MYM_SANITIZE_THREAD "Build with the thread sanitizer (GCC/Clang)" OFF)
+option(MYM_JIT "Build the JIT, where there is a backend for the host" ON)
 option(MYM_FUZZ "Build the fuzzing targets (Clang, with MYM_SANITIZE)" OFF)
 option(MYM_GUEST_TESTS "Add targets that build and run the guest test programs (Linux)" OFF)
 

@@ -4,6 +4,7 @@
 #include <cfenv>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <type_traits>
 #include <vector>
 
@@ -15,6 +16,10 @@ namespace mym {
 
 /// An instruction, as the decoder names it (decode.hpp).
 enum class Op : u16;
+
+namespace jit {
+class Jit;
+} // namespace jit
 
 /// CSR addresses.
 namespace csr {
@@ -204,23 +209,64 @@ inline constexpr u64 cache_block_size = platform::cache_block_size;
 /// Code outside the hart that changes `privilege`, `mstatus`, `satp` or the
 /// PMP registers directly must call Hart::context_changed afterwards.
 struct HartState {
-    /// One entry of the software TLB (IMP-MEM-001, IMP-MEM-002). A tag holds
-    /// the virtual page number that may be accessed that way without the slow
-    /// path, or `no_page`. The valid tags of an entry are equal.
+    /// One entry of a software TLB for data (IMP-MEM-001, IMP-MEM-002). A tag
+    /// holds the virtual address of the page that may be accessed that way
+    /// without the slow path, or `no_page`. The valid tags of an entry are
+    /// equal.
+    ///
+    /// A page that may be written, but whose stores must be noticed (code
+    /// was compiled from it, or the trace wants them), has `guarded_tag` set
+    /// instead of `write_tag`. A store to it takes the slow path, which then
+    /// does exactly what the fast path would have: in particular it does not
+    /// walk the page tables again. So what the TLB holds, and when the page
+    /// tables are consulted, is the same whether or not anything is being
+    /// noticed, and the tiers cannot be told apart by it (BEH-DET-001).
     struct TlbEntry {
         u64 read_tag;
         u64 write_tag;
-        u64 execute_tag;
-        /// The host memory of the page.
-        u8* page;
+        /// What added to a virtual address in the page gives the host address
+        /// of that byte.
+        u64 addend;
+        u64 guarded_tag;
     };
+    /// One entry of a software TLB for instruction fetches. Fetches have TLBs
+    /// of their own, so that what a hart executes and what it loads and
+    /// stores never push each other out of one: compiled code relies on a
+    /// page it is running from staying where it is until something flushes
+    /// the TLBs.
+    struct FetchTlbEntry {
+        u64 tag;
+        u64 addend;
+    };
+    /// No page has this address.
     static constexpr u64 no_page = ~u64{0};
     static constexpr std::size_t tlb_entries = 512;
-    /// One TLB for each way an access can be made: from U-mode, from S-mode
-    /// without and with mstatus.SUM, and from M-mode. Changing mode, the mode
-    /// data accesses use (mstatus.MPRV), or SUM then selects another TLB
-    /// instead of flushing one.
+    /// One data TLB for each way an access can be made: from U-mode, from
+    /// S-mode without and with mstatus.SUM, and from M-mode. Changing mode,
+    /// the mode data accesses use (mstatus.MPRV), or SUM then selects another
+    /// TLB instead of flushing one.
     static constexpr std::size_t tlb_modes = 4;
+    /// One fetch TLB for each privilege mode: SUM never lets S-mode execute
+    /// a user page.
+    static constexpr std::size_t fetch_tlb_modes = 3;
+
+    /// One entry of the jump cache: where the compiled code for a guest
+    /// address is, for the indirect jumps of compiled code to find it by
+    /// (IMP-JIT-004). An entry with no code has an address no instruction
+    /// can be at.
+    struct JumpCacheEntry {
+        u64 pc;
+        const void* code;
+    };
+    static constexpr std::size_t jump_cache_entries = 1024;
+    /// How a hart left compiled code, in `jit_exit`, if not through a link
+    /// whose number it then is: at an address nothing more is known of;
+    /// before a region it had jumped to could start, which was not compiled
+    /// for the hart as it is now; or with too little of its budget left for
+    /// the block it was about to run.
+    static constexpr i32 exit_plain = -1;
+    static constexpr i32 exit_refused = -2;
+    static constexpr i32 exit_budget = -3;
 
     u64 x[32] = {};
     /// Floating-point registers as raw 64-bit patterns; narrower values are
@@ -305,7 +351,14 @@ struct HartState {
     u64 reservation_address = 0;
     u64 reservation_value = 0;
 
+    /// What compiled code assumes of the hart, in the bits of
+    /// jit::context (IMP-JIT-006). Hart::select_tlbs keeps it up to date.
+    u32 jit_context = 0;
+    i32 jit_exit = exit_plain;
+
     TlbEntry tlb[tlb_modes][tlb_entries];
+    FetchTlbEntry fetch_tlb[fetch_tlb_modes][tlb_entries];
+    JumpCacheEntry jump_cache[jump_cache_entries];
 };
 
 static_assert(std::is_standard_layout_v<HartState>);
@@ -317,6 +370,15 @@ static_assert(offsetof(HartState, clock) == 520);
 // load is.
 static_assert(sizeof(std::atomic<u64>) == sizeof(u64) && std::atomic<u64>::is_always_lock_free);
 static_assert(sizeof(HartState::TlbEntry) == 32);
+static_assert(sizeof(HartState::FetchTlbEntry) == 16);
+
+/// The host address of a guest address, given the sum of the address and the
+/// addend of the TLB entry that holds its page. The addend came from Bus,
+/// which checked the page against the memory map (IMP-MEM-003).
+inline u8* host_address(u64 address_plus_addend) noexcept {
+    // NOLINTNEXTLINE(performance-no-int-to-ptr): a host address is what a TLB entry is for
+    return reinterpret_cast<u8*>(static_cast<std::uintptr_t>(address_plus_addend));
+}
 
 /// One hart: its state and the interpreter that advances it.
 class Hart : public HartState {
@@ -338,9 +400,34 @@ public:
     /// Puts the hart in its reset state (BEH-BOOT-002).
     void reset(u64 entry, u64 device_tree) noexcept;
 
-    /// Interprets instructions until `clock` reaches `stop_at`. The caller
-    /// must have installed the guest floating-point environment.
-    void run();
+    /// Executes instructions until `clock` reaches `stop_at`, in whichever
+    /// tier the machine's policy and what has been compiled allow, or in the
+    /// interpreter alone if `compiled` is false. The caller must have
+    /// installed the guest floating-point environment.
+    void run(bool compiled = true);
+
+    /// Gives the hart a JIT to run compiled code from, or with null takes
+    /// it away. An address becomes an entry point once execution has
+    /// arrived at it `threshold` times (IMP-JIT-002).
+    void attach_jit(jit::Jit* jit, u32 threshold) noexcept;
+
+    /// What compiled code calls to have the interpreter execute one
+    /// instruction (jit::InterpretFunction).
+    static u64 interpret_for_compiled(HartState* state, u32 info, u64 clock_base) noexcept;
+
+    /// What compiled code calls for a floating-point computation it does
+    /// not do itself: the instruction in the low half of `instruction`, which
+    /// is the Op in the high half, and cannot be illegal as the hart is
+    /// (jit::ComputeFunction).
+    static void compute_fp_for_compiled(HartState* state, u64 instruction) noexcept;
+
+    /// Forgets where compiled code is. It is found again when wanted.
+    void forget_compiled() noexcept;
+
+    /// To be called before guest RAM at [physical, physical + length) is
+    /// written other than by this hart's own stores: compiled code made
+    /// from those bytes is retired (IMP-INV-003).
+    void note_write(u64 physical, u64 length);
 
     /// Reads a CSR as the guest would from M-mode. Returns false if the CSR
     /// does not exist or cannot be read now.
@@ -437,8 +524,12 @@ private:
         u8 permissions = 0;
     };
 
-    /// The first TLB of a privilege mode: U 0, S 1 (and 2 with SUM), M 3.
+    /// The first data TLB of a privilege mode: U 0, S 1 (and 2 with SUM), M 3.
     static constexpr std::size_t tlb_index(u32 mode) noexcept { return mode; }
+    /// The fetch TLB of a privilege mode: U 0, S 1, M 2.
+    static constexpr std::size_t fetch_tlb_index(u32 mode) noexcept {
+        return mode == privilege::machine ? 2 : mode;
+    }
 
     bool fp_enabled() const noexcept { return (mstatus & mstatus::fs) != 0; }
     void set_fp_dirty() noexcept { mstatus |= mstatus::fs; }
@@ -451,6 +542,35 @@ private:
     /// Whether the current mode may use a cache-block instruction that the
     /// given envcfg field enables.
     bool envcfg_allows(u64 field) const noexcept;
+
+    /// An address no instruction is at, for a jump cache entry with no code.
+    static constexpr u64 no_address = 1;
+    static constexpr std::size_t heat_entries = 1024;
+
+    // The tiers; see tier.cpp.
+    template <bool Tiered>
+    void run_loop(bool once);
+    void interpret();
+    void interpret_to_arrival();
+    void interpret_one();
+    void run_tiered();
+    const void* find_compiled(bool trust_cache, i32 link);
+    void refresh_jit_context() noexcept;
+    void revoke_write(const u8* host_page) noexcept;
+    /// Whether the interpreter, having arrived at `target` by a jump, should
+    /// stop for the hart to look for compiled code there: there may be some
+    /// already, or execution has now arrived often enough for there to be.
+    bool arrived(u64 target) noexcept {
+        if (jump_cache[(target >> 1) % jump_cache_entries].pc == target) {
+            return true;
+        }
+        u16& heat = heat_[(target >> 1) % heat_entries];
+        if (heat + 1u >= jit_threshold_) {
+            return true;
+        }
+        ++heat;
+        return false;
+    }
 
     void set_privilege(u32 mode) noexcept;
     void write_mstatus(u64 value) noexcept;
@@ -485,6 +605,7 @@ private:
     bool load_fast(u64 address, T& value) const noexcept;
     template <typename T>
     bool store_fast(u64 address, T value) const noexcept;
+    u8* guarded_store_target(u64 address, unsigned size);
     bool fetch_fast(u64 address, u32& instruction) const noexcept;
 
     /// How a CSR instruction changes the CSR.
@@ -497,7 +618,11 @@ private:
     void store_slowly(u32 instruction, unsigned size, u64 next);
     bool execute_system(Op op, u64& next);
     bool execute_csr(u32 rd, u32 address, CsrWrite write, u64 operand, bool writes);
+    template <bool Retires>
+    bool fp_instruction(Op op, u32 instruction, u64 next);
     void execute_fp(Op op, u32 instruction, u64 next);
+    bool compute_fp(Op op, u32 instruction);
+    void execute_one();
     template <typename T>
     T* atomic_target(u64 address, Access access, u64& physical);
     template <typename T>
@@ -512,7 +637,7 @@ private:
     Bus& bus_;
     /// The TLBs for instruction fetches and for data accesses in the current
     /// mode. They differ in M-mode with mstatus.MPRV set.
-    TlbEntry* fetch_tlb_ = tlb[tlb_index(privilege::machine)];
+    FetchTlbEntry* fetch_tlb_ = fetch_tlb[fetch_tlb_index(privilege::machine)];
     TlbEntry* data_tlb_ = tlb[tlb_index(privilege::machine)];
     /// The privilege mode data accesses are made with.
     u32 data_privilege_ = privilege::machine;
@@ -532,6 +657,20 @@ private:
     /// false.
     u64 fault_cause_ = 0;
     u64 fault_address_ = 0;
+
+    /// The JIT, or null if the interpreter runs everything.
+    jit::Jit* jit_ = nullptr;
+    u32 jit_threshold_ = 1;
+    /// jit::Jit::retirements() when the jump cache was last emptied.
+    u32 retirements_seen_ = 0;
+    /// Set whenever the TLBs are flushed, which compiled code must not go
+    /// on running through.
+    bool tlb_flushed_ = false;
+    /// What an instruction threw while compiled code had the interpreter
+    /// execute it, to be thrown again once compiled code has been left.
+    std::exception_ptr jit_exception_;
+    /// How often execution has arrived at an address, by a hash of it.
+    u16 heat_[heat_entries] = {};
 };
 
 } // namespace mym

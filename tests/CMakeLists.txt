@@ -25,9 +25,11 @@ add_executable(mymtest
     guest_code.hpp
     header_c99_test.c
     interpreter_test.cpp
+    jit_test.cpp
     machine_test.cpp
     privileged_test.cpp
     protocol_test.cpp
+    random_program.hpp
     rvc_test.cpp
     trace_test.cpp
     version_test.cpp

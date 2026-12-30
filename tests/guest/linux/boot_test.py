@@ -170,7 +170,7 @@ def main():
                         help="seconds allowed for the whole test (default %(default)s)")
     parser.add_argument("--ram", type=int, help="RAM in MiB, instead of mym's default")
     parser.add_argument("--mym-option", action="append", default=[], metavar="OPTION",
-                        help="another option for `mym run`, such as --mym-option=--tier=jit")
+                        help="another option for `mym run`, such as --mym-option=--tier --mym-option=jit")
     parser.add_argument("--show-console", action="store_true",
                         help="print the guest console even when the test passes")
     arguments = parser.parse_args()

@@ -48,19 +48,33 @@
 //       --memory-every. --trail also prints each boundary, which is how the
 //       first one that differs between two runs is found.
 //
+//   mymharness random [--seeds <n>] [--first <n>] [--words <n>] [--ticks <n>]
+//       Makes <n> random programs (default 200), of valid and invalid
+//       instructions, with stores into their own code and jumps into the
+//       middle of instructions, one for each seed from --first on, and runs
+//       each under every tier policy the build has in slices of awkward
+//       lengths. The state digest at every slice boundary must be the same
+//       under each as under the interpreter (VER-TIER-003). A seed that
+//       fails is named, and repeats.
+//
 //   mymharness tiers
 //       Prints the tier policies this build can run that differ from one
 //       another, one to a line, for a caller that runs a suite under each
 //       (VER-SUITE-005).
 //
 // Every command that runs a guest takes --tier <auto|interpreter|jit>
-// (default auto).
+// (default auto), and --jit-threshold <n>: how often execution arrives at an
+// address before the region there is compiled under `auto`, which the tier
+// comparison sets low (VER-TIER-002).
 //
 // It links the core directly, as tests may.
 #include "core/digest.hpp"
 #include "core/error.hpp"
 #include "core/fp.hpp"
+#include "core/jit/jit.hpp"
 #include "core/machine.hpp"
+
+#include "../random_program.hpp"
 
 #include <algorithm>
 #include <array>
@@ -647,8 +661,12 @@ int bench(const mym::MachineConfig& config, const std::string& elf_path,
         std::fprintf(stderr, "%s: did not power off\n", elf_path.c_str());
         return exit_fail;
     }
-    std::printf("retired=%" PRIu64 " seconds=%.6f\n", machine.hart(0).retired(),
+    std::printf("retired=%" PRIu64 " seconds=%.6f", machine.hart(0).retired(),
                 std::chrono::duration<double>(elapsed).count());
+    if (const mym::jit::Jit* const jit = machine.jit()) {
+        std::printf(" regions=%" PRIu64 " discards=%" PRIu64, jit->published(), jit->discards());
+    }
+    std::printf("\n");
     return exit_pass;
 }
 
@@ -783,6 +801,39 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
     return exit_pass;
 }
 
+// --- random -------------------------------------------------------------------
+
+int random_programs(u64 first, u64 seeds, std::size_t words, u64 ticks) {
+    std::vector<mym::TierPolicy> policies;
+    if (mym::has_jit()) {
+        policies = {mym::TierPolicy::jit_forced, mym::TierPolicy::automatic};
+    }
+    for (u64 seed = first; seed < first + seeds; ++seed) {
+        const std::vector<u8> code =
+            mymtest::random_code(mymtest::random_choices(seed, words * 16), words);
+        const std::vector<u64> reference =
+            mymtest::run_random_program(mym::TierPolicy::interpreter_only, code, seed, ticks);
+        for (const mym::TierPolicy policy : policies) {
+            const std::vector<u64> digests = mymtest::run_random_program(policy, code, seed, ticks);
+            if (digests != reference) {
+                std::size_t boundary = 0;
+                while (boundary < digests.size() && boundary < reference.size() &&
+                       digests[boundary] == reference[boundary]) {
+                    ++boundary;
+                }
+                std::fprintf(stderr,
+                             "seed %" PRIu64 ": tier policy %s differs from the interpreter at"
+                             " slice boundary %zu\n",
+                             seed, policy == mym::TierPolicy::jit_forced ? "jit" : "auto",
+                             boundary);
+                return exit_fail;
+            }
+        }
+    }
+    std::printf("seeds=%" PRIu64 " policies=%zu\n", seeds, policies.size() + 1);
+    return exit_pass;
+}
+
 // --- the command line -----------------------------------------------------------
 
 int usage() {
@@ -793,8 +844,10 @@ int usage() {
         "       mymharness digest <elf> [--raw <address>=<file>]... [--seed <n>] [--per-tick <n>]\n"
         "                         [--max-instructions <n>] [--ticks <n>] [--memory-every <n>]\n"
         "                         [--trail]\n"
+        "       mymharness random [--seeds <n>] [--first <n>] [--words <n>] [--ticks <n>]\n"
         "       mymharness tiers\n"
-        "each but the last also takes --tier <auto|interpreter|jit>\n",
+        "each of the first four also takes --tier <auto|interpreter|jit> and\n"
+        "--jit-threshold <n>\n",
         stderr);
     return exit_usage;
 }
@@ -889,7 +942,21 @@ int command(CommandLine& line) {
         return operands == 0 && line.options.empty() ? tiers() : usage();
     }
 
+    if (name == "random" && operands == 0) {
+        const u64 first = line.number("--first").value_or(1);
+        const u64 seeds = line.number("--seeds").value_or(200);
+        const u64 words = line.number("--words").value_or(192);
+        const u64 ticks = line.number("--ticks").value_or(3000);
+        if (!line.valid || !line.options.empty() || words == 0 || words > 8192) {
+            return usage();
+        }
+        return random_programs(first, seeds, static_cast<std::size_t>(words), ticks);
+    }
+
     mym::MachineConfig config;
+    if (const std::optional<u64> threshold = line.number("--jit-threshold")) {
+        config.jit_threshold = static_cast<u32>(std::min<u64>(*threshold, 0xffff));
+    }
     for (const std::string& tier : line.take("--tier")) {
         if (tier == "auto") {
             config.tier_policy = mym::TierPolicy::automatic;

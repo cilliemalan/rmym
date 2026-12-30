@@ -214,41 +214,39 @@ inline void Hart::end_rounding() noexcept {
 
 // The fast paths: an access that lies within one page whose TLB entry allows
 // it goes straight to host memory. Everything else takes the slow path.
+//
+// One comparison settles both: the tag is compared with the page of the
+// access's last byte. If the access runs into the next page that is not the
+// page this entry of the TLB can hold, so it does not match.
 
 template <typename T>
 inline bool Hart::load_fast(u64 address, T& value) const noexcept {
-    const u64 page_number = address >> platform::page_shift;
-    const u64 offset = address & (platform::page_size - 1);
-    const TlbEntry& entry = data_tlb_[page_number % tlb_entries];
-    if (entry.read_tag != page_number || offset > platform::page_size - sizeof(T)) {
+    const TlbEntry& entry = data_tlb_[(address >> platform::page_shift) % tlb_entries];
+    if (entry.read_tag != ((address + (sizeof(T) - 1)) & ~(platform::page_size - 1))) {
         return false;
     }
-    value = load_le<T>(entry.page + offset);
+    value = load_le<T>(host_address(address + entry.addend));
     return true;
 }
 
 template <typename T>
 inline bool Hart::store_fast(u64 address, T value) const noexcept {
-    const u64 page_number = address >> platform::page_shift;
-    const u64 offset = address & (platform::page_size - 1);
-    const TlbEntry& entry = data_tlb_[page_number % tlb_entries];
-    if (entry.write_tag != page_number || offset > platform::page_size - sizeof(T)) {
+    const TlbEntry& entry = data_tlb_[(address >> platform::page_shift) % tlb_entries];
+    if (entry.write_tag != ((address + (sizeof(T) - 1)) & ~(platform::page_size - 1))) {
         return false;
     }
-    store_le<T>(entry.page + offset, value);
+    store_le<T>(host_address(address + entry.addend), value);
     return true;
 }
 
 /// Fetches the 32 bits at `address`, of which the instruction may be only the
 /// first 16.
 inline bool Hart::fetch_fast(u64 address, u32& instruction) const noexcept {
-    const u64 page_number = address >> platform::page_shift;
-    const u64 offset = address & (platform::page_size - 1);
-    const TlbEntry& entry = fetch_tlb_[page_number % tlb_entries];
-    if (entry.execute_tag != page_number || offset > platform::page_size - sizeof(u32)) {
+    const FetchTlbEntry& entry = fetch_tlb_[(address >> platform::page_shift) % tlb_entries];
+    if (entry.tag != ((address + (sizeof(u32) - 1)) & ~(platform::page_size - 1))) {
         return false;
     }
-    instruction = load_le<u32>(entry.page + offset);
+    instruction = load_le<u32>(host_address(address + entry.addend));
     return true;
 }
 
@@ -304,7 +302,14 @@ constexpr u64 loaded(T value, bool is_signed) noexcept {
 // trap, an atomic, a privileged instruction) it hands to execute_slow, and
 // floating-point computation to execute_fp. Keeping those out of the loop
 // keeps its state in host registers.
-void Hart::run() {
+//
+// It is compiled twice. With `Tiered` it is the interpreter of a hart that
+// also runs compiled code: it returns where execution arrives somewhere that
+// may have compiled code or is due some (IMP-JIT-002), which is after a jump,
+// a branch backwards or a trap, and with `once` after a single instruction.
+// Without, it runs to the stop point and pays for none of that.
+template <bool Tiered>
+void Hart::run_loop([[maybe_unused]] bool once) {
     const u32* const compressed = compressed_table();
     const DecodeTables& tables = decode_tables();
 
@@ -313,10 +318,18 @@ void Hart::run() {
     // for whatever a slow path wants of them, and are read again after one.
     u64 at = pc;
     u64 now = clock;
+    // NOLINTNEXTLINE(misc-const-correctness): the tiered loop writes it
+    [[maybe_unused]] bool leave = false;
 
     for (;;) {
         if (now >= stop_at.load(std::memory_order_relaxed)) {
             return;
+        }
+        if constexpr (Tiered) {
+            if (leave) {
+                return;
+            }
+            leave = once;
         }
 
         u32 raw = 0;
@@ -331,6 +344,9 @@ void Hart::run() {
                 raise(fault_cause_, fault_address_);
                 at = pc;
                 now = clock;
+                if constexpr (Tiered) {
+                    leave = true;
+                }
                 continue;
             }
             raw = fetched;
@@ -365,10 +381,16 @@ void Hart::run() {
             case Op::jal:
                 x[rd] = next;
                 next = at + imm_j(insn);
+                if constexpr (Tiered) {
+                    leave = arrived(next);
+                }
                 break;
             case Op::jalr:
                 x[rd] = next;
                 next = (a + imm_i(insn)) & ~u64{1};
+                if constexpr (Tiered) {
+                    leave = arrived(next);
+                }
                 // Zicfilp: an indirect jump that is not a return (x1, x5) and
                 // is not software-guarded (x7) must land on a landing pad.
                 if (landing_pads_enabled()) [[unlikely]] {
@@ -380,24 +402,23 @@ void Hart::run() {
                 }
                 break;
 
-            case Op::beq:
-                next = a == b ? at + imm_b(insn) : next;
-                break;
-            case Op::bne:
-                next = a != b ? at + imm_b(insn) : next;
-                break;
-            case Op::blt:
-                next = s64(a) < s64(b) ? at + imm_b(insn) : next;
-                break;
-            case Op::bge:
-                next = s64(a) >= s64(b) ? at + imm_b(insn) : next;
-                break;
-            case Op::bltu:
-                next = a < b ? at + imm_b(insn) : next;
-                break;
-            case Op::bgeu:
-                next = a >= b ? at + imm_b(insn) : next;
-                break;
+// A branch backwards is an arrival, for the loop that has such things.
+#define MYM_BRANCH(name, condition)                                                                \
+    case Op::name:                                                                                 \
+        next = (condition) ? at + imm_b(insn) : next;                                              \
+        if constexpr (Tiered) {                                                                    \
+            if (next < at) {                                                                       \
+                leave = arrived(next);                                                             \
+            }                                                                                      \
+        }                                                                                          \
+        break;
+                MYM_BRANCH(beq, a == b)
+                MYM_BRANCH(bne, a != b)
+                MYM_BRANCH(blt, s64(a) < s64(b))
+                MYM_BRANCH(bge, s64(a) >= s64(b))
+                MYM_BRANCH(bltu, a < b)
+                MYM_BRANCH(bgeu, a >= b)
+#undef MYM_BRANCH
 
             case Op::addi:
                 x[rd] = a + imm_i(insn);
@@ -729,6 +750,9 @@ void Hart::run() {
                 MYM_FP_OPS(MYM_FP_CASE)
 #undef MYM_FP_CASE
                 execute_fp(op, insn, next);
+                if constexpr (Tiered) {
+                    leave = leave || pc != next;
+                }
                 at = pc;
                 now = clock;
                 continue;
@@ -794,19 +818,40 @@ void Hart::run() {
 
     slow_load:
         load_slowly(insn, access_size, load_is_signed, next);
+        if constexpr (Tiered) {
+            leave = leave || pc != next;
+        }
         at = pc;
         now = clock;
         continue;
     slow_store:
         store_slowly(insn, access_size, next);
+        if constexpr (Tiered) {
+            leave = leave || pc != next;
+        }
         at = pc;
         now = clock;
         continue;
     slow:
         execute_slow(op, insn, next);
+        if constexpr (Tiered) {
+            leave = leave || pc != next;
+        }
         at = pc;
         now = clock;
     }
+}
+
+void Hart::interpret() {
+    run_loop<false>(false);
+}
+
+void Hart::interpret_to_arrival() {
+    run_loop<true>(false);
+}
+
+void Hart::interpret_one() {
+    run_loop<true>(true);
 }
 
 /// Executes the load at pc of `size` bytes into an integer register, by the
@@ -1113,6 +1158,58 @@ trap:
     raise(trap_cause, trap_value);
 }
 
+/// Executes the one instruction at pc, for compiled code that has come to
+/// something it leaves to the interpreter, and retires it or takes its trap.
+/// What compiled code comes for most, a load or a store that missed the TLB
+/// and floating point, is done directly; the rest is the loop's to do.
+void Hart::execute_one() {
+    u32 raw = 0;
+    if (clock >= stop_at.load(std::memory_order_relaxed) || !fetch_fast(pc, raw)) {
+        interpret_one();
+        return;
+    }
+    const bool is_compressed = (raw & 3) != 3;
+    const u32 insn = is_compressed ? compressed_table()[raw & 0xffff] : raw;
+    const u64 next = pc + (is_compressed ? 2 : 4);
+    const Op op = classify(insn);
+    switch (op) {
+#define MYM_ONE_LOAD(name, type, is_signed)                                                        \
+    case Op::name: {                                                                               \
+        type value{};                                                                              \
+        if (!load_fast<type>(x[rs1_of(insn)] + imm_i(insn), value)) {                              \
+            load_slowly(insn, sizeof(type), is_signed, next);                                      \
+            return;                                                                                \
+        }                                                                                          \
+        x[rd_of(insn)] = loaded(value, is_signed);                                                 \
+        break;                                                                                     \
+    }
+        MYM_LOADS(MYM_ONE_LOAD)
+#undef MYM_ONE_LOAD
+#define MYM_ONE_STORE(name, type)                                                                  \
+    case Op::name:                                                                                 \
+        if (!store_fast<type>(x[rs1_of(insn)] + imm_s(insn),                                       \
+                              static_cast<type>(x[rs2_of(insn)]))) {                               \
+            store_slowly(insn, sizeof(type), next);                                                \
+            return;                                                                                \
+        }                                                                                          \
+        break;
+        MYM_STORES(MYM_ONE_STORE)
+#undef MYM_ONE_STORE
+#define MYM_ONE_FP(name, format, mask, match) case Op::name:
+        MYM_FP_OPS(MYM_ONE_FP)
+#undef MYM_ONE_FP
+        execute_fp(op, insn, next);
+        return;
+    default:
+        interpret_one();
+        return;
+    }
+    // Retire (IMP-SEAM-004).
+    x[0] = 0;
+    pc = next;
+    ++clock;
+}
+
 #undef MYM_AMO
 #undef MYM_ATOMICS
 #undef MYM_LOADS
@@ -1301,14 +1398,25 @@ bool Hart::execute_system(Op op, u64& next) {
         __VA_ARGS__                                                                                \
     } break
 
-/// Executes the floating-point instruction at pc, which is not a load or a
-/// store, and retires it, or takes the trap if it is illegal: floating point
-/// is switched off, or the dynamic rounding mode is not one. `next` is the
-/// address after it.
-void Hart::execute_fp(Op op, u32 insn, u64 next) {
-    if (!fp_enabled()) {
-        raise_illegal();
-        return;
+/// A floating-point instruction that is not a load or a store, written once
+/// for both tiers (IMP-SEAM-003) and compiled for each.
+///
+/// With `Retires` it is the interpreter's: it executes the instruction at pc
+/// and retires it, or takes the trap if it is illegal, which is when
+/// floating point is switched off or the rounding mode is not one. `next` is
+/// the address after it.
+///
+/// Without, it is what compiled code calls for what it does not do itself:
+/// the computation alone, with floating point known to be on. It touches
+/// neither the program counter nor the clock, and returns false, having
+/// changed nothing, if the instruction is illegal.
+template <bool Retires>
+bool Hart::fp_instruction(Op op, u32 insn, [[maybe_unused]] u64 next) {
+    if constexpr (Retires) {
+        if (!fp_enabled()) {
+            raise_illegal();
+            return false;
+        }
     }
     const u32 rd = rd_of(insn);
     const u32 rs1 = rs1_of(insn);
@@ -1585,14 +1693,27 @@ void Hart::execute_fp(Op op, u32 insn, u64 next) {
     if (wrote_fp_register || flags != 0) {
         set_fp_dirty();
     }
-    // Retire (IMP-SEAM-004).
-    x[0] = 0;
-    pc = next;
-    ++clock;
-    return;
+    if constexpr (Retires) {
+        // Retire (IMP-SEAM-004).
+        x[0] = 0;
+        pc = next;
+        ++clock;
+    }
+    return true;
 
 illegal:
-    raise_illegal();
+    if constexpr (Retires) {
+        raise_illegal();
+    }
+    return false;
+}
+
+void Hart::execute_fp(Op op, u32 insn, u64 next) {
+    fp_instruction<true>(op, insn, next);
+}
+
+bool Hart::compute_fp(Op op, u32 insn) {
+    return fp_instruction<false>(op, insn, 0);
 }
 
 #undef MYM_FP_BOTH

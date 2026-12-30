@@ -92,9 +92,16 @@ def read_digests(path):
     return architecture, digests
 
 
+def tier_options(tier):
+    """The options that select a tier policy. Under `auto` a region is compiled
+    as soon as execution arrives at it (VER-TIER-002): the programs here are
+    short, and would otherwise be over before anything was compiled."""
+    return ["--tier", tier] + (["--jit-threshold", "1"] if tier == "auto" else [])
+
+
 def take_digest(args, guest, tier):
     """Returns (digest, problem) of one program under one tier policy."""
-    ran = subprocess.run([args.harness, "digest", str(guest), "--tier", tier],
+    ran = subprocess.run([args.harness, "digest", str(guest), *tier_options(tier)],
                          capture_output=True, text=True, timeout=TIMEOUT)
     found = re.search(r"digest=([0-9a-f]{16})", ran.stdout)
     if ran.returncode != 0 or not found:
@@ -108,7 +115,7 @@ def check(args, guest, what_excluded, ignored_csrs):
     name = guest.name
     try:
         for tier in args.tier:
-            ran = subprocess.run([args.harness, "run", str(guest), "--tier", tier],
+            ran = subprocess.run([args.harness, "run", str(guest), *tier_options(tier)],
                                  capture_output=True, text=True, timeout=TIMEOUT)
             if ran.returncode != 0:
                 return name, f"run under {tier}: " + ran.stderr.strip(), None

@@ -146,8 +146,14 @@ TEST(CApi, CreateRejectsBadConfiguration) {
     EXPECT_EQ(create(config), MYM_ERROR_UNSUPPORTED);
 
     mym_machine_config_init(&config);
-    config.tier_policy = MYM_TIER_JIT_FORCED; // INT-CFG-003
-    EXPECT_EQ(create(config), MYM_ERROR_UNSUPPORTED);
+    config.tier_policy = MYM_TIER_JIT_FORCED; // INT-CFG-003: refused where there is no JIT
+    if (mym::has_jit()) {
+        mym_machine* machine = nullptr;
+        EXPECT_EQ(mym_machine_create(&config, &machine), MYM_OK);
+        mym_machine_destroy(machine);
+    } else {
+        EXPECT_EQ(create(config), MYM_ERROR_UNSUPPORTED);
+    }
 
     mym_machine_config_init(&config);
     config.struct_size = 1;

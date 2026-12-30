@@ -92,7 +92,8 @@ typedef struct mym_machine_config {
     uint64_t ram_mib;
     /* Default MYM_TIER_AUTO. */
     mym_tier_policy tier_policy;
-    /* Background compilation threads; 0 derives it from the host. Default 0. */
+    /* Background compilation threads, of which at most 16 are started; 0
+       derives it from the host. Default 0. */
     uint32_t jit_threads;
 } mym_machine_config;
 

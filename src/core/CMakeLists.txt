@@ -5,9 +5,23 @@ configure_file(version.cpp.in "${CMAKE_CURRENT_BINARY_DIR}/version.cpp" @ONLY)
 # Host-specific code sits behind the interfaces in host/, one implementation
 # per host (IMP-GEN-002).
 if(WIN32)
-    set(MYM_HOST_SOURCES host/memory_windows.cpp)
+    set(MYM_HOST_SOURCES host/executable_memory_windows.cpp host/memory_windows.cpp)
 else()
-    set(MYM_HOST_SOURCES host/memory_posix.cpp)
+    set(MYM_HOST_SOURCES host/executable_memory_posix.cpp host/memory_posix.cpp)
+endif()
+
+# The JIT has a backend for x86-64. On any other host the interpreter runs
+# everything (IMP-JIT-012), the backend is the one that makes nothing, and
+# the assembler library is not needed.
+if(MSVC)
+    set(mym_host_architecture "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+else()
+    set(mym_host_architecture "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+if(MYM_JIT AND mym_host_architecture MATCHES "^(x86_64|AMD64|amd64|x64)$")
+    set(MYM_JIT_BACKEND jit/backend_x86_64.cpp)
+else()
+    set(MYM_JIT_BACKEND jit/backend_none.cpp)
 endif()
 
 add_library(mymcore STATIC
@@ -36,16 +50,25 @@ add_library(mymcore STATIC
     hart.cpp
     hart.hpp
     host/atomic.hpp
+    host/executable_memory.hpp
     host/fma.hpp
     host/memory.cpp
     host/memory.hpp
     interpreter.cpp
+    jit/backend.hpp
+    jit/frontend.cpp
+    jit/ir.hpp
+    jit/jit.cpp
+    jit/jit.hpp
+    jit/optimize.cpp
+    ${MYM_JIT_BACKEND}
     machine.cpp
     machine.hpp
     mmu.cpp
     platform.hpp
     rvc.cpp
     rvc.hpp
+    tier.cpp
     version.hpp
     ${MYM_HOST_SOURCES}
     "${CMAKE_CURRENT_BINARY_DIR}/version.cpp")
@@ -54,6 +77,33 @@ mym_configure_target(mymcore)
 
 target_include_directories(mymcore PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_compile_features(mymcore PUBLIC cxx_std_20)
+
+find_package(Threads REQUIRED)
+target_link_libraries(mymcore PUBLIC Threads::Threads)
+
+if(MYM_JIT_BACKEND STREQUAL "jit/backend_x86_64.cpp")
+    # asmjit, as an assembler only (IMP-GEN-004, ADR-0007): no allocator of
+    # executable memory, no Builder or Compiler, and no backend but the
+    # host's. It has no releases, so the pin is a commit, fetched by its
+    # archive.
+    include(FetchContent)
+    set(ASMJIT_STATIC ON CACHE BOOL "" FORCE)
+    set(ASMJIT_NO_JIT ON CACHE BOOL "" FORCE)
+    set(ASMJIT_NO_BUILDER ON CACHE BOOL "" FORCE)
+    set(ASMJIT_NO_COMPILER ON CACHE BOOL "" FORCE)
+    set(ASMJIT_NO_UJIT ON CACHE BOOL "" FORCE)
+    set(ASMJIT_NO_FOREIGN ON CACHE BOOL "" FORCE)
+    set(ASMJIT_NO_INSTALL ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(asmjit
+        URL https://github.com/asmjit/asmjit/archive/dffe1b42b876b15014b0c4b5fb54b125e331ebdb.tar.gz
+        URL_HASH SHA256=6c98c6cebb60df85ab5d99c5b953e9eac6a734d5bb345f4d164d90cf369157fa
+        SYSTEM)
+    FetchContent_MakeAvailable(asmjit)
+    set_target_properties(asmjit PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(mymcore PRIVATE asmjit::asmjit)
+    # Whoever uses the core can ask whether it has a JIT (has_jit).
+    target_compile_definitions(mymcore PUBLIC MYM_JIT)
+endif()
 
 # Guest floating point runs on the host FPU and reads the host's rounding mode
 # and exception flags (ADR-0002), so the compiler must not assume the default

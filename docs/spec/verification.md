@@ -38,7 +38,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | BEH-FP-001 to 004 | 1, 2, 3, 4 | |
 | BEH-FP-005 | none | Best effort; must never be asserted (VER-FP-001). |
 | BEH-ATOM | 1, 2, 5 | Concurrency by the multi-hart stress test. |
-| BEH-DET-001 | 4 from milestone 3 | There is one tier until then; the comparison of digests is in place. |
+| BEH-DET-001 | 1, 4 | The digests of every tier policy are compared. |
 | BEH-DET-002, 003 | 1, 5 | Repeat-run and cross-host comparison (VER-DET-001). |
 | BEH-DET-004 | review | Interleaving cannot be asserted; per-hart behaviour is covered by 3 and 4. |
 | BEH-TIME, BEH-RUN | 1, 4 | |
@@ -53,17 +53,19 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | IMP-GEN, IMP-PROC | review | Build rules and CI enforce the linking rules. |
 | IMP-SEAM, IMP-INT, IMP-MEM | 1, 3, 4 | |
 | IMP-TRACE | 1, 3 | The differential tests consume the trace. |
-| IMP-JIT, IMP-INV | 4, 5 from milestone 3 | |
+| IMP-JIT, IMP-INV | 1, 4, 5 | |
 | IMP-THR | 1, 5 from milestone 4 | Run under a thread sanitizer build. |
 | IMP-SNAP | 1 from milestone 4 | |
 | BEH-ATOM-004 | 5 from milestone 4 | A memory model only shows between harts. |
 | BEH-TIME-007 | 1, 5 from milestone 4 | Needs a second hart. |
 | BEH-DEV-040 to 060 | 1, 5 from milestone 4 | The framebuffer, input and block devices. |
 | INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 4 | The framebuffer. |
-| INT-CFG-004 | 4 from milestone 3 | The digests of every tier policy are compared. |
-| INT-C-003 | 1 from milestone 3 | The library creates no threads until then. |
-| IMP-SEAM-002 | 4 from milestone 3 | |
-| IMP-JIT-012 | 1 | A build with no backend is what is tested until there is one. |
+| INT-CFG-004 | 1, 4 | The digests of every tier policy are compared. |
+| INT-C-003 | 1 | Where the host says how many threads a process has. |
+| IMP-SEAM-002 | 1, 4 | |
+| IMP-JIT-012 | 1 | On the hosts of CI that have no backend. |
+| IMP-JIT-005 | review | A permission, which the JIT does not use. |
+| IMP-JIT-023 | 5 from milestone 4 | It only shows between harts. With one hart, the hart itself publishes and retires. |
 | INT-GEN-003, INT-DBG-006, INT-C-002 | review | Each says what mym does not promise or contain, or what a caller must not do. |
 | IMP-INT-002, IMP-INT-003 | review | An ordering of the work and a permission. |
 
@@ -160,19 +162,32 @@ Benchmarks are a sixth activity, tracked but not a gate.
 
 `mymharness digest` makes such a run and prints its digest, and
 `tests/guest/run_guest_tests.py` compares the digests of every guest program
-between the tier policies the build has, which `mymharness tiers` lists.
+between the tier policies the build has, which `mymharness tiers` lists. Under
+`auto` it has the JIT compile a region the first time execution arrives at
+it. `mymtest` makes the same comparison on programs written for what the
+suites do not reach: a block cut by a slice at every instruction, a trap in
+the middle of a block, code that overwrites itself, code run in several
+translation contexts, a guest that changes a page table and does not flush,
+and a code cache too small for the program.
 
 - **VER-TIER-003** A generator produces random valid-and-invalid instruction
   sequences, including self-modifying code, traps, and indirect jumps to
   unaligned and mid-instruction targets. Each is checked for tier equivalence
   and, where Spike can run it, differentially.
+  As built: the generator is `tests/random_program.hpp`. `mymharness random`
+  runs the programs of a range of seeds under every tier policy and compares
+  their state digests, on every change and every host; `mymtest` runs a few;
+  and a fuzzing target lets a fuzzer choose the program. They are not yet run
+  on Spike.
 - **VER-FUZZ-001** Coverage-guided fuzzing targets, built with sanitizers: the
   instruction decoder, the JIT front end, the ELF loader, the snapshot reader,
   and the control-protocol decoder. A crash, hang or sanitizer report is a
   failure (BEH-SEC-001, BEH-SEC-002).
   As built: `tests/fuzz` has the targets for the decoder, the ELF loader and
-  the control-protocol decoder, and one that runs its input as a guest. They
-  are built by the `fuzz` preset and run by the scheduled job.
+  the control-protocol decoder, one that runs its input as a guest, and one
+  that makes a program of its input and compares the tier policies on it,
+  which is how the JIT's front end, backend and runtime are fuzzed. They are
+  built by the `fuzz` preset and run by the scheduled job.
 - **VER-FUZZ-002** Every failure found by a generator or fuzzer is reduced and
   added to the fixed corpus before its fix is merged.
 
@@ -232,9 +247,32 @@ between the tier policies the build has, which `mymharness tiers` lists.
 - **VER-PERF-002** Benchmarks run on demand and in a scheduled job, and results
   are recorded over time: the scheduled job shows them in its summary and keeps
   them as an artifact, for each host. They do not gate changes.
-- **VER-PERF-003** There is no absolute performance target yet. The first
-  results after milestone 3 become the baseline, and this document is revised to
-  set targets against it.
+- **VER-PERF-003** Targets are set against the interpreter on the same host
+  and in the same run, since hosts differ and one host differs from one day to
+  the next. Under `auto`, the integer workload runs at eight times the
+  interpreter's speed or more, the floating-point workload at three times or
+  more, and the memory-heavy workload and the Linux boot no slower than the
+  interpreter. The runner reports each ratio. They are tracked, not gates
+  (VER-PERF-002).
+
+The baseline, taken when milestone 3's x86-64 backend was finished, with the
+whole process held to one performance core of an Intel Core Ultra 7 155H, in
+millions of guest instructions per host second:
+
+| Benchmark | Interpreter | `auto` | `jit-forced` |
+|---|---:|---:|---:|
+| integer | 228 | 2165 | 2127 |
+| float | 146 | 619 | 650 |
+| memory | 116 | 161 | 163 |
+| Linux boot | 124 | 136 | 97 |
+
+The memory-heavy workload is held back by what it measures: nearly every one
+of its loads misses the software TLB, and a miss costs much the same in either
+tier. The Linux boot is mostly code that runs a few times: under `auto` it is
+interpreted until it is worth compiling, while `jit-forced` compiles all of
+it before running it and is slower than the interpreter for that. With a
+second core for the compilation threads, which is how a machine normally
+runs, the boot under `auto` reaches about 200.
 
 ## Guest toolchain and CI
 

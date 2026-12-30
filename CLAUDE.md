@@ -1,10 +1,10 @@
 # mym
 
-RISC-V machine emulator in C++20. Milestones 1 and 2 of 4 are implemented: an
+RISC-V machine emulator in C++20. Milestones 1 to 3 of 4 are implemented: an
 RV64GC interpreter with M, S and U modes, Sv39 and PMP, its first devices, the
-C API, `mym run` and `mym serve`. It boots Linux. What precedes milestone 3,
-the JIT, is done too: `docs/spec/implementation.md` lists it. See `README.md`
-for the layout and build presets.
+C API, `mym run` and `mym serve`, and a JIT, which has a backend for x86-64
+hosts only so far. It boots Linux. See `README.md` for the layout and build
+presets.
 
 `docs/spec` is the specification: behaviour, interface, implementation and
 verification, with a stable identifier on every requirement. `GLOSSARY.md`
@@ -19,6 +19,7 @@ cmake --preset debug && cmake --build --preset debug
 ./build/debug/bin/mymtest --gtest_filter='CApi.*'       # some tests
 python3 tests/cli_test.py build/debug/bin/mym           # command-line tests
 python3 tests/serve_test.py build/debug/bin/mym         # machine-process tests
+./build/release/bin/mymharness random --seeds 1000      # random programs, every tier policy
 python3 scripts/requirement_coverage.py                 # requirements no test cites
 git ls-files '*.cpp' '*.hpp' '*.h' '*.c' | xargs clang-format -i
 git ls-files '*.cpp' | xargs clang-tidy -p build/debug
@@ -35,10 +36,15 @@ Run `mymtest` directly. ctest is deliberately not used.
 The guest tests (upstream riscv-tests, the test kernel, and every instruction
 compared with Spike) need a RISC-V Clang and a pinned Spike; `README.md` says
 how to run them. Run them after any change to the interpreter, CSRs, traps,
-address translation or the trace. Without Spike, `run_guest_tests.py --no-diff`
-still runs every program. After a change to the decoder or the interpreter's
-loop, also run the benchmarks (`tests/guest/bench/run_benchmarks.py`, on a
-release build): the loop is measured, and must not get slower. The Linux boot test is in
+address translation, the trace or the JIT. Without Spike,
+`run_guest_tests.py --no-diff --digests <a file that need not exist>` still
+runs every program under every tier policy and compares their state digests.
+After a change to the JIT or to anything compiled code calls, also run
+`mymharness random`, and `mymtest` from the `fuzz` preset, which is where
+Clang and the sanitizers see generated code being called. After a change to
+the decoder, the interpreter's loop or the JIT, also run the benchmarks
+(`tests/guest/bench/run_benchmarks.py`, on a release build): the loop is
+measured, and must not get slower. The Linux boot test is in
 `tests/guest/linux`; run it after a change to the privileged architecture or a
 device.
 
@@ -84,3 +90,21 @@ device.
 - Unit tests must not assert the best-effort parts of floating point
   (BEH-FP-005): flags from arithmetic, NaN payloads, non-default rounding of
   arithmetic.
+- The tiers must not be told apart (BEH-DET-001). What the JIT does itself it
+  does as the interpreter does, and a test compares the two: a new operation
+  of the IR (`src/core/jit/ir.hpp`) is added to the tier-equivalence tests in
+  `tests/jit_test.cpp`. What it does not do itself it has the interpreter's
+  own code do (`Hart::execute_one`, `Hart::compute_fp`), never a copy.
+- Compiled code is entered only through `Hart::run`, and leaves with the
+  hart's state complete. Anything an instruction can do that compiled code
+  must not run on through (a trap, the stop point moved, a TLB flush, a
+  changed translation context, retired code) is noticed in
+  `Hart::interpret_for_compiled`: a new such thing is added there.
+- Both tiers use the software TLBs identically (IMP-MEM-009): a fast path
+  added to one is added to the other, and nothing fills, flushes or changes a
+  TLB entry for one tier's sake alone.
+- Whatever writes guest RAM other than a hart's own store calls
+  `Hart::note_write` first, so that code compiled from it is retired.
+- Only `src/core/jit/backend_<architecture>.cpp` includes asmjit or knows a
+  host instruction. The assembler library's allocator, Builder and Compiler
+  are not used (ADR-0007).

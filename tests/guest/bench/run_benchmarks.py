@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Runs the benchmarks and reports guest instructions per host second for each
-(VER-PERF-001): the integer, floating-point and memory-heavy workloads in this
-directory, and the Linux boot when its two files are given.
+"""Runs the benchmarks and reports guest instructions per host second for each,
+under each tier policy the build has (VER-PERF-001): the integer,
+floating-point and memory-heavy workloads in this directory, and the Linux
+boot when its two files are given.
 
     run_benchmarks.py --harness build/release/bin/mymharness \\
         --programs build/release/guests/bench [--linux fw_jump.elf Image]
 
 Each is run --repeat times and the fastest run is reported, since what slows a
-run down is the host doing something else. Benchmarks do not gate changes
-(VER-PERF-002): this fails only if a benchmark does not run to its end with
-the right checksum. Use a release build.
+run down is the host doing something else. Beside each speed is how many
+times the interpreter's it is, which is what the targets are set in
+(VER-PERF-003). Benchmarks do not gate changes (VER-PERF-002): this fails
+only if a benchmark does not run to its end with the right checksum, or
+retires a different number of instructions under one tier policy than under
+another. Use a release build.
 """
 
 import argparse
@@ -63,16 +67,34 @@ def main():
             args.harness, "bench", args.linux[0],
             "--raw", f"{LINUX_KERNEL_ADDRESS:#x}={args.linux[1]}", "--ticks", str(LINUX_TICKS)]
 
+    listed = subprocess.run([args.harness, "tiers"], capture_output=True, text=True)
+    if listed.returncode != 0:
+        sys.exit(f"{args.harness} tiers: {listed.stderr.strip()}")
+    tiers = listed.stdout.split()
+
     results = []
     for name, command in commands.items():
-        retired, seconds = measure(command, args.repeat)
-        results.append({"benchmark": name, "tier": "interpreter", "instructions": retired,
-                        "seconds": seconds, "instructions_per_second": retired / seconds})
+        of_interpreter = None
+        for tier in tiers:
+            retired, seconds = measure([*command, "--tier", tier], args.repeat)
+            speed = retired / seconds
+            if tier == "interpreter":
+                of_interpreter = (retired, speed)
+            elif of_interpreter and retired != of_interpreter[0]:
+                # BEH-DET-001: the tier is not to be seen in what the guest did.
+                sys.exit(f"{name}: retired {retired} instructions under {tier}, and"
+                         f" {of_interpreter[0]} under the interpreter")
+            results.append({"benchmark": name, "tier": tier, "instructions": retired,
+                            "seconds": seconds, "instructions_per_second": speed,
+                            "times_interpreter": speed / of_interpreter[1] if of_interpreter
+                            else None})
 
-    rows = ["| Benchmark | Tier | Instructions | Seconds | Million per second |",
-            "|---|---|---:|---:|---:|"]
+    rows = ["| Benchmark | Tier | Instructions | Seconds | Million per second | Times the"
+            " interpreter |",
+            "|---|---|---:|---:|---:|---:|"]
     rows += [f"| {r['benchmark']} | {r['tier']} | {r['instructions']:,} | {r['seconds']:.3f} "
-             f"| {r['instructions_per_second'] / 1e6:.1f} |" for r in results]
+             f"| {r['instructions_per_second'] / 1e6:.1f} "
+             f"| {r['times_interpreter']:.2f} |" for r in results]
     table = "\n".join(rows) + "\n"
     print(table, end="")
     if args.json:

@@ -203,8 +203,13 @@ def main():
         check.expect("not an ELF", check.run(["run", raw]), FAILURE, b"", b"invalid image")
         check.expect("bad RAM size", check.run(["run", "--ram", "0", hello]), FAILURE, b"",
                      b"invalid argument")
-        check.expect("JIT forced without a JIT", check.run(["run", "--tier", "jit", hello]),
-                     FAILURE, b"", b"unsupported")
+        # INT-CFG-003: forcing the JIT works where the build has one for the
+        # host, and is refused where it has none.
+        forced = check.run(["run", "--tier", "jit", hello])
+        if forced.returncode == 0:
+            check.expect("JIT forced", forced, 0, b"hello\n")
+        else:
+            check.expect("JIT forced without a JIT", forced, FAILURE, b"", b"unsupported")
         check.expect("interpreter tier", check.run(["run", "--tier", "interpreter", hello]), 0,
                      b"hello\n")
 

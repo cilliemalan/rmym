@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "core/fp.hpp"
+#include "core/jit/ir.hpp"
 
 namespace mym {
 
@@ -71,6 +72,8 @@ constexpr u64 field_if(bool condition, u64 field) noexcept {
 Hart::Hart(u32 id, Bus& bus, u32 instructions_per_tick)
     : id_(id), instructions_per_tick_(instructions_per_tick), bus_(bus) {
     flush_tlb();
+    forget_compiled();
+    refresh_jit_context();
 }
 
 void Hart::reset(u64 entry, u64 device_tree) noexcept {
@@ -121,6 +124,8 @@ void Hart::reset(u64 entry, u64 device_tree) noexcept {
     reservation_valid = false;
     logged_stores_.clear();
     context_changed();
+    forget_compiled();
+    std::fill(std::begin(heat_), std::end(heat_), u16{0});
 }
 
 // --- Privilege and translation context ----------------------------------------
@@ -135,8 +140,22 @@ void Hart::select_tlbs() noexcept {
         const bool with_sum = mode == privilege::supervisor && (mstatus & mstatus::sum) != 0;
         return tlb[tlb_index(mode) + (with_sum ? 1 : 0)];
     };
-    fetch_tlb_ = tlb_of(privilege);
+    fetch_tlb_ = fetch_tlb[fetch_tlb_index(privilege)];
     data_tlb_ = tlb_of(data_privilege_);
+    refresh_jit_context();
+}
+
+/// Brings `jit_context` up to date: what compiled code is compiled to assume
+/// of the hart (IMP-JIT-006). Everything it is made from changes only through
+/// select_tlbs or a CSR write.
+void Hart::refresh_jit_context() noexcept {
+    const auto data_tlb =
+        static_cast<u32>(static_cast<std::size_t>(data_tlb_ - tlb[0]) / tlb_entries);
+    u32 context = privilege | (data_tlb << jit::context::data_tlb_shift);
+    context |= fp_enabled() ? jit::context::fp_enabled : 0;
+    context |= frm <= fp::rounding::nearest_max_magnitude ? jit::context::frm_valid : 0;
+    context |= landing_pads_enabled() ? jit::context::landing_pads : 0;
+    jit_context = context;
 }
 
 void Hart::set_privilege(u32 mode) noexcept {
@@ -192,15 +211,33 @@ void Hart::context_changed() noexcept {
 void Hart::flush_tlb() noexcept {
     for (auto& mode : tlb) {
         for (TlbEntry& entry : mode) {
-            entry = TlbEntry{no_page, no_page, no_page, nullptr};
+            entry = TlbEntry{no_page, no_page, 0, no_page};
         }
     }
+    for (auto& mode : fetch_tlb) {
+        for (FetchTlbEntry& entry : mode) {
+            entry = FetchTlbEntry{no_page, 0};
+        }
+    }
+    tlb_flushed_ = true;
 }
 
 void Hart::set_store_logging(bool enabled) noexcept {
     store_logging_ = enabled;
     logged_stores_.clear();
-    flush_tlb(); // cached pages may not be stored to directly while logging
+    if (enabled) {
+        // Stores to cached pages take the slow path from now on, which logs
+        // them. Nothing is forgotten: the trace must not change when the
+        // page tables are next consulted (INT-DBG-005).
+        for (auto& mode : tlb) {
+            for (TlbEntry& entry : mode) {
+                if (entry.write_tag != no_page) {
+                    entry.guarded_tag = entry.write_tag;
+                    entry.write_tag = no_page;
+                }
+            }
+        }
+    }
 }
 
 bool Hart::envcfg_allows(u64 field) const noexcept {
@@ -569,6 +606,7 @@ bool Hart::csr_write(u32 address, u64 value, bool retiring) {
             apply_rounding_mode();
         }
         set_fp_dirty();
+        refresh_jit_context();
         return true;
     case csr::mcycle:
         mcycle_offset = value - retired() - (retiring ? 1 : 0);
@@ -632,9 +670,11 @@ bool Hart::csr_write(u32 address, u64 value, bool retiring) {
     case csr::menvcfg:
         menvcfg = legal_envcfg(value) & menvcfg_writable;
         end_burst(); // STCE decides where the supervisor timer interrupt comes from
+        refresh_jit_context();
         return true;
     case csr::senvcfg:
         senvcfg = legal_envcfg(value) & senvcfg_writable;
+        refresh_jit_context();
         return true;
     case csr::mscratch:
         mscratch = value;
@@ -679,6 +719,7 @@ bool Hart::csr_write(u32 address, u64 value, bool retiring) {
         return true;
     case csr::mseccfg:
         mseccfg = value & mseccfg_mlpe;
+        refresh_jit_context();
         return true;
     case csr::misa:
     case csr::mcountinhibit:

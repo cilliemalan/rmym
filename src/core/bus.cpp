@@ -50,9 +50,21 @@ const Bus::Mapping* Bus::find(u64 address, u64 length) const noexcept {
 
 bool Bus::read(Hart& hart, u64 address, unsigned size, u64& value) {
     if (const u8* const memory = ram(address, size)) {
-        u64 result = 0;
-        std::memcpy(&result, memory, size);
-        value = result;
+        // By size, so that each is a load and not a call to copy.
+        switch (size) {
+        case 1:
+            value = *memory;
+            break;
+        case 2:
+            value = load_le<u16>(memory);
+            break;
+        case 4:
+            value = load_le<u32>(memory);
+            break;
+        default:
+            value = load_le<u64>(memory);
+            break;
+        }
         return true;
     }
     if (const Mapping* const mapping = find(address, size)) {
@@ -63,7 +75,20 @@ bool Bus::read(Hart& hart, u64 address, unsigned size, u64& value) {
 
 bool Bus::write(Hart& hart, u64 address, unsigned size, u64 value) {
     if (u8* const memory = ram(address, size)) {
-        std::memcpy(memory, &value, size);
+        switch (size) {
+        case 1:
+            *memory = static_cast<u8>(value);
+            break;
+        case 2:
+            store_le(memory, static_cast<u16>(value));
+            break;
+        case 4:
+            store_le(memory, static_cast<u32>(value));
+            break;
+        default:
+            store_le(memory, value);
+            break;
+        }
         return true;
     }
     if (const Mapping* const mapping = find(address, size)) {

@@ -5,6 +5,7 @@
 #   ./build/fuzz/bin/fuzz_decode -max_total_time=60
 #   python3 tests/fuzz/make_seeds.py corpus
 #   ./build/fuzz/bin/fuzz_elf -max_total_time=60 corpus/fuzz_elf
+#   ./build/fuzz/bin/fuzz_tiers -max_total_time=60
 #
 # A crash, a hang or a sanitizer report is a failure (BEH-SEC-001,
 # BEH-SEC-002), and what caused it becomes a test before it is fixed
@@ -19,6 +20,7 @@ endfunction()
 mym_fuzz_target(fuzz_decode fuzz_decode.cpp)
 mym_fuzz_target(fuzz_elf fuzz_elf.cpp)
 mym_fuzz_target(fuzz_guest fuzz_guest.cpp)
+mym_fuzz_target(fuzz_tiers fuzz_tiers.cpp)
 
 # The control protocol is part of the command-line program. As in mymtest it
 # is compiled in with the C API, against the core.

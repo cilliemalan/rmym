@@ -6,6 +6,7 @@
 #include "core/elf.hpp"
 #include "core/error.hpp"
 #include "core/fdt.hpp"
+#include "core/jit/jit.hpp"
 
 namespace mym {
 
@@ -90,8 +91,22 @@ Machine::Machine(const MachineConfig& config)
         (device_tree_.size() + platform::page_size - 1) & ~(platform::page_size - 1);
     device_tree_address_ = platform::ram_base + bus_.ram_size() - reserved;
 
+    if (has_jit() && config_.tier_policy != TierPolicy::interpreter_only) {
+        jit::Options options;
+        options.forced = config_.tier_policy == TierPolicy::jit_forced;
+        options.threads = config_.jit_threads;
+        options.cache_size = std::size_t{config_.jit_cache_kib} << 10;
+        options.ram_size = bus_.ram_size();
+        jit_ = std::make_unique<jit::Jit>(options, &Hart::interpret_for_compiled,
+                                          &Hart::compute_fp_for_compiled);
+        hart_.attach_jit(jit_.get(), config_.jit_threshold != 0 ? config_.jit_threshold
+                                                                : default_jit_threshold);
+    }
+
     reset();
 }
+
+Machine::~Machine() = default;
 
 // --- Images and reset ---------------------------------------------------------
 
@@ -172,6 +187,9 @@ void Machine::set_entry(u64 address) {
 }
 
 void Machine::reset() {
+    if (jit_ != nullptr) {
+        jit_->discard_all(); // what it was compiled from is about to go
+    }
     bus_.reset();
     for (const Image& image : images_) {
         place(image);
@@ -334,7 +352,9 @@ StopReason Machine::run_hart(u64 end, bool stepping) {
         }
         const u64 clock_before = hart.clock;
         const u64 retired_before = hart.retired();
-        hart.run();
+        // Compiled code runs neither while breakpoints are watched for nor
+        // while the trace is on (IMP-TRACE-001).
+        hart.run(!stepping && !watch_breakpoints && !tracing_);
         if (tracing_ && hart.clock != clock_before) {
             trace_end(hart.retired() != retired_before ? trace::retired : trace::trap);
         }
@@ -475,6 +495,7 @@ void Machine::write_memory(u64 address, std::span<const u8> bytes) {
     if (memory == nullptr) {
         throw Error(ErrorCode::invalid_argument, "the range is not in RAM");
     }
+    hart_.note_write(address, bytes.size()); // IMP-INV-003
     std::copy(bytes.begin(), bytes.end(), memory);
 }
 

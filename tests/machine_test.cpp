@@ -98,15 +98,19 @@ TEST(Machine, RejectsInvalidConfiguration) {
 }
 
 // INT-CFG-003: with no JIT backend, forcing the JIT fails at creation.
-// IMP-JIT-012: and `auto` runs on the interpreter.
-TEST(Machine, TierPolicyWithoutAJit) {
+// IMP-JIT-012: and `auto` runs on the interpreter, which is not an error.
+TEST(Machine, TierPolicyWithAndWithoutAJit) {
     MachineConfig config = small_config();
     config.tier_policy = mym::TierPolicy::jit_forced;
-    EXPECT_MYM_ERROR(Machine{config}, ErrorCode::unsupported);
-    config.tier_policy = mym::TierPolicy::interpreter_only;
-    EXPECT_NO_THROW(Machine{config});
+    if (mym::has_jit()) {
+        EXPECT_NE(Machine{config}.jit(), nullptr);
+    } else {
+        EXPECT_MYM_ERROR(Machine{config}, ErrorCode::unsupported);
+    }
     config.tier_policy = mym::TierPolicy::automatic;
-    EXPECT_NO_THROW(Machine{config});
+    EXPECT_EQ(Machine{config}.jit() != nullptr, mym::has_jit());
+    config.tier_policy = mym::TierPolicy::interpreter_only;
+    EXPECT_EQ(Machine{config}.jit(), nullptr);
 }
 
 // BEH-BOOT-002, BEH-BOOT-004, BEH-MEM-003: the reset state, and RAM that holds

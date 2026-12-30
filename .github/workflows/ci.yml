@@ -200,6 +200,10 @@ jobs:
           --guests guest-artifact/guests
           --logs guest-artifact/guest-logs
           --digests guest-artifact/guest-logs/digests.txt
+      # VER-TIER-003: random programs, which every tier policy must run alike.
+      - name: Random programs under every tier policy
+        if: ${{ !cancelled() && matrix.preset != 'tsan' }}
+        run: ./build/${{ matrix.preset }}/bin/mymharness random --seeds 300
       # The upstream suites are each run whatever the other did, since what one
       # reports often explains the other.
       - uses: actions/download-artifact@v8

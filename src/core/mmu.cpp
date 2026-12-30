@@ -7,6 +7,8 @@
 // map. Nothing else in the hart forms a host address.
 #include "core/hart.hpp"
 
+#include "core/jit/jit.hpp"
+
 namespace mym {
 
 namespace {
@@ -238,21 +240,49 @@ bool Hart::peek_instruction(u32& instruction) const noexcept {
 /// (IMP-MEM-005).
 void Hart::tlb_fill(u64 address, Access access, const Mapping& mapping) {
     const u64 page = mapping.physical & ~page_offset_mask;
-    u8* const host_page = bus_.ram(page, platform::page_size);
+    const u8* const host_page = bus_.ram(page, platform::page_size);
     if (host_page == nullptr) {
         return;
     }
-    u8 permissions = mapping.permissions & pmp_page_permissions(page, access_privilege(access));
-    if (store_logging_) {
-        permissions &= static_cast<u8>(~bit(Access::write));
+    const u8 permissions =
+        mapping.permissions & pmp_page_permissions(page, access_privilege(access));
+    const u64 virtual_page = address & ~page_offset_mask;
+    const std::size_t index = (address >> platform::page_shift) % tlb_entries;
+    const u64 addend = reinterpret_cast<std::uintptr_t>(host_page) - virtual_page;
+    if (access == Access::execute) {
+        fetch_tlb_[index] = FetchTlbEntry{
+            (permissions & bit(Access::execute)) != 0 ? virtual_page : no_page, addend};
+        return;
     }
-    const u64 page_number = address >> platform::page_shift;
-    TlbEntry* const table = access == Access::execute ? fetch_tlb_ : data_tlb_;
-    TlbEntry& entry = table[page_number % tlb_entries];
-    entry.read_tag = (permissions & bit(Access::read)) != 0 ? page_number : no_page;
-    entry.write_tag = (permissions & bit(Access::write)) != 0 ? page_number : no_page;
-    entry.execute_tag = (permissions & bit(Access::execute)) != 0 ? page_number : no_page;
-    entry.page = host_page;
+    // Stores to a page are noticed while the trace logs them, and while
+    // compiled code made from the page exists (IMP-INV-001).
+    const bool writable = (permissions & bit(Access::write)) != 0;
+    const bool guarded = store_logging_ || (jit_ != nullptr && jit_->is_protected(page));
+    TlbEntry& entry = data_tlb_[index];
+    entry.read_tag = (permissions & bit(Access::read)) != 0 ? virtual_page : no_page;
+    entry.write_tag = writable && !guarded ? virtual_page : no_page;
+    entry.guarded_tag = writable && guarded ? virtual_page : no_page;
+    entry.addend = addend;
+}
+
+/// Host memory for a store of `size` bytes at `address`, which lies in one
+/// page, if the TLB holds the page as one that may be written but whose
+/// stores must be noticed; null otherwise. The store has then been noticed:
+/// compiled code made from those bytes is retired. If nothing needs to
+/// notice stores to the page any more, they go straight to it again.
+u8* Hart::guarded_store_target(u64 address, unsigned size) {
+    TlbEntry& entry = data_tlb_[(address >> platform::page_shift) % tlb_entries];
+    if (entry.guarded_tag != (address & ~page_offset_mask)) {
+        return nullptr;
+    }
+    u8* const memory = host_address(address + entry.addend);
+    const u64 physical = bus_.address_of(memory);
+    note_write(physical, size);
+    if (!store_logging_ && !(jit_ != nullptr && jit_->is_protected(physical))) {
+        entry.write_tag = entry.guarded_tag;
+        entry.guarded_tag = no_page;
+    }
+    return memory;
 }
 
 // --- Slow paths ---------------------------------------------------------------
@@ -313,11 +343,28 @@ bool Hart::store_slow(u64 address, unsigned size, u64 value) {
         if (!access_split(address, size, Access::write, value)) {
             return false;
         }
+    } else if (u8* const memory = guarded_store_target(address, size)) {
+        // What the fast path would have done, had it been allowed to.
+        switch (size) {
+        case 1:
+            *memory = static_cast<u8>(value);
+            break;
+        case 2:
+            store_le(memory, static_cast<u16>(value));
+            break;
+        case 4:
+            store_le(memory, static_cast<u32>(value));
+            break;
+        default:
+            store_le(memory, value);
+            break;
+        }
     } else {
         Mapping mapping;
         if (!translate_or_fault(address, size, Access::write, mapping)) {
             return false;
         }
+        note_write(mapping.physical, size);
         if (!bus_.write(*this, mapping.physical, size, value)) {
             fault_cause_ = cause::store_access;
             fault_address_ = address;
@@ -344,6 +391,10 @@ bool Hart::access_split(u64 address, unsigned size, Access access, u64& value) {
         !translate_or_fault(address + first_size, size - first_size, access, second)) {
         return false;
     }
+    if (access == Access::write) {
+        note_write(first.physical, first_size);
+        note_write(second.physical, size - first_size);
+    }
     u64 result = 0;
     for (unsigned index = 0; index < size; ++index) {
         const u64 physical =
@@ -369,13 +420,18 @@ bool Hart::access_split(u64 address, unsigned size, Access access, u64& value) {
 /// work on RAM only. Returns nullptr with the fault set if the access faults
 /// or the memory is not RAM.
 u8* Hart::ram_for(u64 address, unsigned size, Access access, u64& physical) {
-    const u64 page_number = address >> platform::page_shift;
-    const u64 offset = address & page_offset_mask;
-    const TlbEntry& entry = data_tlb_[page_number % tlb_entries];
-    if ((access == Access::write ? entry.write_tag : entry.read_tag) == page_number) {
-        u8* const memory = entry.page + offset;
+    const TlbEntry& entry = data_tlb_[(address >> platform::page_shift) % tlb_entries];
+    if ((access == Access::write ? entry.write_tag : entry.read_tag) ==
+        (address & ~page_offset_mask)) {
+        u8* const memory = host_address(address + entry.addend);
         physical = bus_.address_of(memory);
         return memory;
+    }
+    if (access == Access::write) {
+        if (u8* const memory = guarded_store_target(address, size)) {
+            physical = bus_.address_of(memory);
+            return memory;
+        }
     }
     Mapping mapping;
     if (!translate_or_fault(address, size, access, mapping)) {
@@ -386,6 +442,9 @@ u8* Hart::ram_for(u64 address, unsigned size, Access access, u64& physical) {
         fault_cause_ = access_fault(access);
         fault_address_ = address;
         return nullptr;
+    }
+    if (access == Access::write) {
+        note_write(mapping.physical, size);
     }
     tlb_fill(address, access, mapping);
     physical = mapping.physical;

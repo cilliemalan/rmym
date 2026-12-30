@@ -26,14 +26,15 @@ A machine is created from a configuration that cannot change afterwards.
 | RAM size | 256 MiB | Whole mebibytes, 1 MiB to 64 GiB. |
 | Instructions per tick | 100 | *R* in BEH-TIME-002. |
 | Tier policy | auto | `auto`, `interpreter-only`, or `jit-forced`. |
-| JIT threads | derived from host cores | Background compilation threads. |
+| JIT threads | derived from host cores | Background compilation threads, of which at most 16 are started. |
 | Framebuffer | absent | Width and height in pixels, or absent. |
 | Input device | absent | Present or absent. |
 | Block device | absent | Host file path and read-only flag, or absent. |
 
 Fields are added to the configuration structure in the milestone that
-implements them. So far it has the first five; a hart count other than 1, and
-`jit-forced`, are refused as unsupported.
+implements them. So far it has the first five; a hart count other than 1 is
+refused as unsupported, and so is `jit-forced` on a host the JIT has no
+backend for.
 
 - **INT-CFG-001** The configuration is a versioned structure: its first field
   states its size, so fields can be added without breaking existing callers.
