@@ -660,8 +660,9 @@ hosts.
 Status: milestones 1, 2 and 3 are implemented, except that milestone 3 has no
 AArch64 backend yet: on an AArch64 host the interpreter runs everything
 (IMP-JIT-012). Milestone 4 is implemented. Milestone 5 is begun: its disks
-are specified and are being built first ([Disks and container
-runs](#disks-and-container-runs)).
+are built ([Disks and container runs](#disks-and-container-runs)), and the
+rest of it is not started. Running a container image, which belongs to no
+milestone, is implemented on them.
 Kernel boot, which belongs to no milestone, is implemented.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions

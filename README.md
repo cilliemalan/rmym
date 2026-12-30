@@ -14,10 +14,11 @@ is specified in [`docs/spec`](docs/spec); the words it uses are in
 
 ## Status
 
-Milestones 1 to 3 of five are implemented (see
+Milestones 1 to 4 of five are implemented (see
 [`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)),
-except that the JIT of milestone 3 has a backend for x86-64 hosts only so far,
-and so is milestone 4, several harts and snapshots:
+except that the JIT of milestone 3 has a backend for x86-64 hosts only so far.
+Of milestone 5, the devices of a desktop, the disks are there, and with them
+`mym` runs container images:
 
 - An interpreter for RV64GC in M, S and U modes, with Sv39 paging, PMP and
   Sstc, and the bit-manipulation, scalar cryptography, Zfa, Zfhmin, Zcb,
