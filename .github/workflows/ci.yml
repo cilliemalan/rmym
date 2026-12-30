@@ -151,13 +151,10 @@ jobs:
           arch: ${{ matrix.msvc }}
       - name: Choose Python
         run: echo "PYTHON=$([ "$RUNNER_OS" = Windows ] && echo python || echo python3)" >> "$GITHUB_ENV"
-      # MYM_ASMJIT_TRIAL is temporary: see tests/asmjit_trial.
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DMYM_ASMJIT_TRIAL=ON
+        run: cmake --preset ${{ matrix.preset }}
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
-      - name: Assembler library trial
-        run: ${{ matrix.wrap }} ./build/${{ matrix.preset }}/bin/asmjittrial
       - name: Unit tests
         run: ${{ matrix.wrap }} ./build/${{ matrix.preset }}/bin/mymtest
       - name: Command-line tests against the shared library

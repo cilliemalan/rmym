@@ -23,8 +23,10 @@ tests in [`verification.md`](verification.md).
 - **IMP-GEN-003** Linux, macOS and Windows are supported hosts, on x86-64 and
   AArch64.
 - **IMP-GEN-004** Third-party code is limited to googletest for tests and an
-  assembler library for the JIT. Both are fetched at configure time and pinned
-  to a version.
+  assembler library for the JIT, which is asmjit
+  ([ADR-0007](../adr/0007-asmjit-as-an-assembler-only.md)). Both are fetched at
+  configure time and pinned: googletest to a release, and asmjit, which has no
+  releases, to a commit. Moving a pin is a change of its own.
 
 ## Hart state and the tier seam
 
@@ -178,8 +180,12 @@ each hart, which the hart reads when the machine next evaluates interrupts.
 
 - **IMP-JIT-010** Guest instructions are lowered to a small intermediate
   representation owned by mym, and optimisations are written against it once.
-- **IMP-JIT-011** Machine code is emitted through an assembler library, with one
-  backend each for x86-64 and AArch64. x86-64 is implemented first.
+- **IMP-JIT-011** Machine code is emitted through the assembler library, with
+  one backend each for x86-64 and AArch64. x86-64 is implemented first. The
+  library is used to assemble and nothing more: which host register holds
+  what is decided by mym, on its own intermediate representation
+  (IMP-JIT-010), so that the code generated does not change when the
+  library's pin moves.
 - **IMP-JIT-012** A host with no backend runs the interpreter only. This is a
   supported configuration, not an error, under the `auto` policy.
 - **IMP-JIT-013** Floating-point instructions use host FPU instructions, within
@@ -206,7 +212,10 @@ each hart, which the hart reads when the machine next evaluates interrupts.
 - **IMP-JIT-024** The code cache has a fixed maximum size. When it fills, the
   whole cache is discarded and refilled; individual regions are not evicted.
 - **IMP-JIT-025** No host page is ever writable and executable at the same time,
-  on any host. On macOS the platform JIT memory facility is used.
+  on any host. On macOS the platform JIT memory facility is used. Executable
+  memory is mym's own, behind a host interface (IMP-GEN-002), not the
+  assembler library's: the code cache is one block of a fixed size
+  (IMP-JIT-024), and the library is built without its allocator.
 - **IMP-JIT-026** A trap raised inside compiled code must present exactly the
   architectural state of the trapping instruction's boundary.
 
@@ -300,7 +309,8 @@ measured against. These come first, each as a change to the interpreter alone
 that passes milestone 2's pillars on every host:
 
 1. A trial that the assembler library builds and runs on every supported host
-   under mym's warning flags, used as an assembler only.
+   under mym's warning flags, used as an assembler only. It did, and was
+   removed; ADR-0007 has what it found.
 2. The benchmark programs and their runner (VER-PERF-001), so that what follows
    is measured against a baseline.
 3. The hart state both tiers share, in a structure of its own with a layout
