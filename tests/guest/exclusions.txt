@@ -22,3 +22,7 @@ rv64ua-p-lrsc diff BEH-ATOM-002 Spike makes a store-conditional fail spuriously
 # The test clears misa.C. mym's misa is read-only, which the test allows for,
 # but from there the two machines take different paths.
 rv64mi-p-ma_fetch diff BEH-ISA-005 the extension set is fixed, so misa is read-only
+
+# The test kernel drives the timer, the PLIC and the UART, which Spike models
+# differently or not at all (VER-DIFF-005). It checks itself.
+mym-s-kernel diff VER-SYS-001 device behaviour is outside differential testing

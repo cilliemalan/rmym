@@ -4,7 +4,9 @@
 //
 //   mymharness run <elf> [--max-instructions <n>]
 //       Runs a riscv-tests style program until it writes its result to the
-//       `tohost` symbol. Exits 0 if the program reported a pass.
+//       `tohost` symbol. Exits 0 if the program reported a pass. A program
+//       with no such symbol, as the test kernel is (VER-SYS-001), is run
+//       until it powers off, and passes if its exit code is 0.
 //
 //   mymharness diff <elf> <spike-commit-log> [--strict-fp] [--ignore-csr <number>]...
 //       Steps the program one instruction at a time, with mym's trace on,
@@ -119,10 +121,6 @@ int run(const std::string& path, u64 max_instructions) {
         return exit_usage;
     }
     const auto tohost = find_symbol(*elf, "tohost");
-    if (!tohost) {
-        std::fprintf(stderr, "%s has no tohost symbol\n", path.c_str());
-        return exit_usage;
-    }
 
     mym::Machine machine;
     machine.load_elf(*elf);
@@ -130,6 +128,21 @@ int run(const std::string& path, u64 max_instructions) {
     constexpr u64 slice_ticks = 1000;
     for (u64 executed = 0; executed < max_instructions; executed += slice_ticks * per_tick) {
         const mym::RunResult result = machine.run(slice_ticks);
+        if (!tohost) {
+            if (result.reason == mym::StopReason::power_off) {
+                if (result.exit_code == 0) {
+                    return exit_pass;
+                }
+                // What the guest printed says which of its checks failed.
+                std::string console(4096, '\0');
+                console.resize(
+                    machine.uart_read(reinterpret_cast<u8*>(console.data()), console.size()));
+                std::fprintf(stderr, "%s: exit code %u\n%s", path.c_str(), result.exit_code,
+                             console.c_str());
+                return exit_fail;
+            }
+            continue;
+        }
         if (result.reason != mym::StopReason::budget_exhausted &&
             result.reason != mym::StopReason::idle) {
             std::fprintf(stderr, "%s: unexpected stop reason %u\n", path.c_str(),
@@ -241,8 +254,19 @@ bool is_host_arithmetic(u32 instruction) {
     if (major != 0x53) {
         return false;
     }
-    const u32 operation = instruction >> 27;
-    return operation <= 0x03 || operation == 0x0b || operation == 0x08 || operation == 0x1a;
+    // Only single and double precision are done by the host; and of the
+    // conversions between formats, only those between the two of them. The
+    // rest (half precision, rounding to an integer: Zfhmin, Zfa) is exact.
+    const u32 funct7 = instruction >> 25;
+    const u32 operation = funct7 >> 2;
+    const u32 source = (instruction >> 20) & 31;
+    if ((funct7 & 3) > 1) {
+        return false;
+    }
+    if (operation == 0x08) {
+        return source == ((funct7 & 1) != 0 ? 0u : 1u);
+    }
+    return operation <= 0x03 || operation == 0x0b || operation == 0x1a;
 }
 
 /// Whether two register values are both NaNs, as doubles or as boxed singles.

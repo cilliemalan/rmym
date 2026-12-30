@@ -26,10 +26,15 @@ add_executable(mymtest
     interpreter_test.cpp
     machine_test.cpp
     privileged_test.cpp
+    protocol_test.cpp
     rvc_test.cpp
     trace_test.cpp
     version_test.cpp
-    "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp")
+    "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp"
+    # The control protocol is part of the command-line program, which uses
+    # only mym.h. It is compiled in here against the C API above.
+    "${PROJECT_SOURCE_DIR}/src/cli/host_stdio.cpp"
+    "${PROJECT_SOURCE_DIR}/src/cli/serve.cpp")
 
 mym_configure_target(mymtest)
 
@@ -37,7 +42,9 @@ set_target_properties(mymtest PROPERTIES
     C_STANDARD 99
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF)
-target_include_directories(mymtest PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_include_directories(mymtest PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src/cli")
 target_compile_definitions(mymtest PRIVATE
     MYM_STATIC
     MYM_EXPECTED_VERSION="${PROJECT_VERSION}")

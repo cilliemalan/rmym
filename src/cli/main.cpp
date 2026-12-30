@@ -4,6 +4,7 @@
 #include <mym/mym.h>
 
 #include "host_stdio.hpp"
+#include "serve.hpp"
 
 #include <cerrno>
 #include <condition_variable>
@@ -39,6 +40,9 @@ void print_usage(std::FILE* stream) {
         "Usage: mym run [options] <elf>...\n"
         "       mym serve\n"
         "       mym --help | --version\n"
+        "\n"
+        "serve hosts one machine for another program, which drives it through the\n"
+        "control protocol on standard input and output.\n"
         "\n"
         "run loads the images into a machine, connects its UART to standard input\n"
         "and output, and runs until the guest powers off. It exits with the guest's\n"
@@ -350,8 +354,8 @@ int main(int argc, char** argv) {
         code = exit_ok;
     } else if (command == "run") {
         code = run(argc - 2, argv + 2);
-    } else if (command == "serve") {
-        std::fputs("mym: serve is not implemented yet\n", stderr);
+    } else if (command == "serve" && argc == 2) {
+        code = mymcli::serve();
     } else {
         print_usage(stderr);
     }

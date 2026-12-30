@@ -2,7 +2,10 @@
 add_executable(mym
     host_stdio.cpp
     host_stdio.hpp
-    main.cpp)
+    main.cpp
+    protocol.hpp
+    serve.cpp
+    serve.hpp)
 
 mym_configure_target(mym)
 
