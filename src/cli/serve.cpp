@@ -182,6 +182,10 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
         return reader.complete() ? status_only(mym_machine_set_entry(machine, address))
                                  : malformed();
     }
+    case Type::load_kernel: {
+        const auto kernel = reader.rest();
+        return status_only(mym_machine_load_kernel(machine, kernel.data(), kernel.size()));
+    }
     case Type::load_initrd: {
         const auto initrd = reader.rest();
         return status_only(mym_machine_load_initrd(machine, initrd.data(), initrd.size()));

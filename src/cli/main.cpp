@@ -38,6 +38,7 @@ constexpr std::uint64_t slice_ticks = 100'000;
 void print_usage(std::FILE* stream) {
     std::fputs(
         "Usage: mym run [options] <elf>...\n"
+        "       mym run [options] --kernel <image>\n"
         "       mym serve\n"
         "       mym --help | --version\n"
         "\n"
@@ -48,12 +49,17 @@ void print_usage(std::FILE* stream) {
         "and output, and runs until the guest powers off. It exits with the guest's\n"
         "exit code (codes above 124 become 124), or with 125 if mym itself fails.\n"
         "\n"
+        "The ELF images are everything that runs, firmware first. With --kernel\n"
+        "there is no firmware: mym starts the kernel itself and is its SBI.\n"
+        "\n"
         "Options for run:\n"
         "  --ram <MiB>                    RAM size, 1 to 65536 (default 256)\n"
         "  --instructions-per-tick <n>    Retired instructions per timer tick (default 100)\n"
         "  --tier <auto|interpreter|jit>  Which tier executes guest code (default auto)\n"
         "  --raw <address>=<file>         Also load a file of raw bytes at an address\n"
         "  --entry <address>              Start here instead of at the first ELF's entry\n"
+        "  --kernel <file>                Boot this kernel, a RISC-V Linux Image, with no\n"
+        "                                 firmware; not with an ELF or --entry\n"
         "  --initrd <file>                The initial RAM disk, named in the device tree\n"
         "  --append <text>                The command line, given in the device tree\n"
         "  --stdin-first                  Read all of standard input before starting, so\n"
@@ -71,6 +77,7 @@ struct Options {
     std::vector<std::string> elf_paths;
     std::vector<RawImage> raw_images;
     std::optional<std::uint64_t> entry;
+    std::optional<std::string> kernel_path;
     std::optional<std::string> initrd_path;
     std::optional<std::string> command_line;
     bool stdin_first = false;
@@ -143,6 +150,8 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
             if (!options.entry) {
                 return fail("--entry needs an address");
             }
+        } else if (argument == "--kernel") {
+            options.kernel_path = std::string(value);
         } else if (argument == "--initrd") {
             options.initrd_path = std::string(value);
         } else if (argument == "--append") {
@@ -161,7 +170,7 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
             return fail("unknown option " + std::string(argument));
         }
     }
-    if (options.elf_paths.empty() && options.raw_images.empty()) {
+    if (options.elf_paths.empty() && options.raw_images.empty() && !options.kernel_path) {
         return fail("run needs at least one image");
     }
     return options;
@@ -272,6 +281,17 @@ int run_machine(mym_machine* machine, const Options& options) {
         const mym_status status = mym_machine_set_entry(machine, *options.entry);
         if (status != MYM_OK) {
             return fail("cannot set the entry point", status);
+        }
+    }
+    if (options.kernel_path) {
+        const auto bytes = read_file(*options.kernel_path);
+        if (!bytes) {
+            std::fprintf(stderr, "mym: cannot read %s\n", options.kernel_path->c_str());
+            return exit_failure;
+        }
+        const mym_status status = mym_machine_load_kernel(machine, bytes->data(), bytes->size());
+        if (status != MYM_OK) {
+            return fail(options.kernel_path->c_str(), status);
         }
     }
     if (options.initrd_path) {

@@ -170,6 +170,13 @@ mym_status mym_machine_set_entry(mym_machine* machine, uint64_t address) {
     return guarded([&] { machine->machine.set_entry(address); });
 }
 
+mym_status mym_machine_load_kernel(mym_machine* machine, const void* data, size_t size) {
+    if (machine == nullptr || !is_buffer(data, size)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] { machine->machine.load_kernel(bytes_of(data, size)); });
+}
+
 mym_status mym_machine_load_initrd(mym_machine* machine, const void* data, size_t size) {
     if (machine == nullptr || !is_buffer(data, size)) {
         return MYM_ERROR_INVALID_ARGUMENT;

@@ -296,6 +296,26 @@ TEST(Session, InspectsAndDebugs) {
     EXPECT_EQ(status(session, Type::set_trace, Payload().u32(0)), MYM_OK);
 }
 
+// INT-GEN-001, INT-OP-005: a kernel boot through the protocol.
+TEST(Session, BootsAKernel) {
+    Ready ready;
+    Session& session = ready.session;
+    const Bytes kernel = mymtest::greeting_kernel(0x1000);
+    EXPECT_EQ(status(session, Type::load_kernel), MYM_ERROR_INVALID_IMAGE);
+    EXPECT_EQ(
+        status(session, Type::load_kernel, Payload().raw(Bytes(kernel.begin() + 1, kernel.end()))),
+        MYM_ERROR_INVALID_IMAGE);
+    ASSERT_EQ(status(session, Type::load_kernel, Payload().raw(kernel)), MYM_OK);
+    EXPECT_EQ(status(session, Type::set_entry, Payload().u64(ram_base)), MYM_ERROR_INVALID_STATE);
+
+    const Bytes ran = send(session, Type::run, Payload().u64(10));
+    ASSERT_EQ(status_of(ran), MYM_OK);
+    EXPECT_EQ(protocol::load<std::uint32_t>(ran.data() + 4), std::uint32_t{MYM_STOP_POWER_OFF});
+    const Bytes output = send(session, Type::uart_read, Payload().u32(16));
+    ASSERT_EQ(status_of(output), MYM_OK);
+    EXPECT_EQ(Bytes(output.begin() + 4, output.end()), Bytes{'K'});
+}
+
 // INT-GEN-001, INT-OP-004: the initrd and the command line are the rest of
 // their payloads. A command line is text, so a NUL in it is malformed.
 TEST(Session, TakesAnInitrdAndACommandLine) {

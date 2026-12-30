@@ -21,7 +21,7 @@ REPLY = 1
 (HELLO, CREATE, DESTROY, LOAD_ELF, LOAD_RAW, SET_ENTRY, RESET, RUN, REQUEST_STOP, UART_WRITE,
  UART_READ, READ_REGISTER, WRITE_REGISTER, READ_CSR, WRITE_CSR, READ_MEMORY, WRITE_MEMORY,
  TRANSLATE, ADD_BREAKPOINT, REMOVE_BREAKPOINT, STEP, SET_TRACE, TRACE_READ, LOAD_INITRD,
- SET_COMMAND_LINE) = range(1, 26)
+ SET_COMMAND_LINE, LOAD_KERNEL) = range(1, 27)
 
 # Statuses and stop reasons, as in mym.h.
 OK, INVALID_ARGUMENT, INVALID_STATE, UNSUPPORTED, INVALID_IMAGE = 0, 1, 4, 5, 6
@@ -59,6 +59,25 @@ def hello_program(code):
                  addi(T1, 0, ord("i")), store(0, T1, T2),
                  lui(T0, 0x100), lui(T1, (value + 0x800) >> 12), addi(T1, T1, value & 0xfff),
                  store(2, T1, T0))
+
+
+def kernel(code, load_offset=0x1000):
+    """A kernel for a kernel boot: the RISC-V boot image header, which begins
+    with a jump over itself, and then the given code."""
+    jump_over = 0x0400006f  # jal x0, 64
+    header = struct.pack("<IIQQQI4xQ8s4s4x", jump_over, 0, load_offset, 0, 0, 2, 0,
+                         b"RISCV\0\0\0", b"RSC\x05")
+    assert len(header) == 64
+    return header + code
+
+
+def greeting_kernel_words():
+    """Writes 'K' to the SBI's debug console, then shuts down through the SBI."""
+    A0, A1, A6, A7 = 10, 11, 16, 17
+    ECALL = 0x00000073
+    return [lui(A7, 0x44424), addi(A7, A7, 0x34e), addi(A6, 0, 2), addi(A0, 0, ord("K")), ECALL,
+            lui(A7, 0x53525), addi(A7, A7, 0x354), addi(A6, 0, 0), addi(A0, 0, 0),
+            addi(A1, 0, 0), ECALL, 0x0000006f]
 
 
 class Child:
@@ -190,6 +209,27 @@ class Tests:
         self.check("the process exits once its machine is destroyed",
                    child.process.wait(timeout=TIMEOUT) == 0)
 
+    # INT-OP-005, BEH-BOOT-007, BEH-SBI-001: a kernel boot with no firmware, in
+    # which the machine process is the kernel's SBI.
+    def boots_a_kernel(self, child):
+        child.start()
+        image = kernel(words(*greeting_kernel_words()))
+        status, _ = child.call(LOAD_KERNEL, image[:-1][:60])
+        self.check("what is not a kernel is refused", status == INVALID_IMAGE, status)
+        status, _ = child.call(LOAD_KERNEL, image)
+        self.check("load a kernel", status == OK, status)
+        status, _ = child.call(SET_ENTRY, struct.pack("<Q", RAM_BASE))
+        self.check("a kernel boot has no stated entry point", status == INVALID_STATE, status)
+        _, rest = child.call(READ_REGISTER, struct.pack("<II", 0, 64))
+        self.check("the hart is at the kernel", rest == struct.pack("<Q", RAM_BASE + 0x1000), rest)
+        status, rest = child.call(RUN, struct.pack("<Q", 1000))
+        reason, _, code, _, _ = struct.unpack("<IIIIQ", rest)
+        self.check("the kernel shuts down through the SBI",
+                   (status, reason, code) == (OK, STOP_POWER_OFF, 0), (status, reason, code))
+        status, rest = child.call(UART_READ, struct.pack("<I", 100))
+        self.check("after writing to the SBI's console", (status, rest) == (OK, b"K"),
+                   (status, rest))
+
     # INT-OP-004, BEH-BOOT-003, BEH-BOOT-006: the initrd and the command line
     # reach guest memory, where the device tree the hart is handed says.
     def initrd_and_command_line(self, child):
@@ -301,7 +341,7 @@ def main():
         sys.exit(__doc__)
     tests = Tests(sys.argv[1])
     for test in (tests.handshake, tests.refuses_another_version, tests.runs_a_guest,
-                 tests.initrd_and_command_line,
+                 tests.boots_a_kernel, tests.initrd_and_command_line,
                  tests.malformed_frames, tests.recovers_after_a_long_frame,
                  tests.stop_during_a_run, tests.closed_pipe_during_a_run,
                  tests.closed_pipe_inside_a_frame):

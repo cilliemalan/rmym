@@ -245,6 +245,53 @@ TEST(CApi, LoadRejectsBadImagesAndLateLoads) {
     EXPECT_EQ(mym_machine_set_entry(m.machine, ram_base), MYM_ERROR_INVALID_STATE);
 }
 
+// INT-OP-005: a kernel boot through the C API, and the arguments a C caller
+// can get wrong.
+TEST(CApi, LoadsAndBootsAKernel) {
+    const CMachine m;
+    const std::vector<mym::u8> kernel = mymtest::greeting_kernel(0x1000);
+    EXPECT_EQ(mym_machine_load_kernel(nullptr, kernel.data(), kernel.size()),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_load_kernel(m.machine, nullptr, kernel.size()),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_load_kernel(m.machine, nullptr, 0), MYM_ERROR_INVALID_IMAGE)
+        << "nothing is not a kernel";
+    EXPECT_EQ(mym_machine_load_kernel(m.machine, kernel.data(), 63), MYM_ERROR_INVALID_IMAGE);
+
+    ASSERT_EQ(mym_machine_load_kernel(m.machine, kernel.data(), kernel.size()), MYM_OK);
+    ASSERT_EQ(mym_machine_load_kernel(m.machine, kernel.data(), kernel.size()), MYM_OK)
+        << "another replaces the first";
+    EXPECT_EQ(mym_machine_set_entry(m.machine, ram_base), MYM_ERROR_INVALID_STATE);
+    EXPECT_EQ(mym_machine_load_elf(m.machine, kernel.data(), kernel.size()),
+              MYM_ERROR_INVALID_STATE);
+    EXPECT_EQ(mym_machine_load_raw(m.machine, ram_base + 0x1000, kernel.data(), 4),
+              MYM_ERROR_INVALID_IMAGE)
+        << "a raw image may not land on the kernel";
+    EXPECT_EQ(mym_machine_load_raw(m.machine, ram_base, kernel.data(), 4), MYM_OK);
+
+    uint64_t pc = 0;
+    ASSERT_EQ(mym_machine_read_register(m.machine, 0, MYM_REGISTER_PC, &pc), MYM_OK);
+    EXPECT_EQ(pc, ram_base + 0x1000);
+
+    mym_run_result result;
+    ASSERT_EQ(mym_machine_run(m.machine, 10, &result), MYM_OK);
+    EXPECT_EQ(result.reason, MYM_STOP_POWER_OFF);
+    EXPECT_EQ(result.exit_code, 0u);
+    char byte = 0;
+    size_t size = 0;
+    ASSERT_EQ(mym_machine_uart_read(m.machine, &byte, 1, &size), MYM_OK);
+    EXPECT_EQ(size, 1u);
+    EXPECT_EQ(byte, 'K');
+    EXPECT_EQ(mym_machine_load_kernel(m.machine, kernel.data(), kernel.size()),
+              MYM_ERROR_INVALID_STATE);
+
+    // A machine that already boots firmware takes no kernel.
+    const CMachine firmware;
+    ASSERT_EQ(mym_machine_set_entry(firmware.machine, ram_base + 4), MYM_OK);
+    EXPECT_EQ(mym_machine_load_kernel(firmware.machine, kernel.data(), kernel.size()),
+              MYM_ERROR_INVALID_STATE);
+}
+
 // INT-OP-004: the initrd and the command line, with the arguments a C caller
 // can get wrong.
 TEST(CApi, InitrdAndCommandLine) {

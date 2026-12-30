@@ -39,12 +39,10 @@ namespace trace = mym::trace;
         EXPECT_EQ(error.code(), expected_code);                                                    \
     }
 
-constexpr u32 a6 = 16, a7 = 17;
-
 /// Where a Linux kernel asks to be: 2 MiB above the start of RAM.
 constexpr u64 kernel_offset = 0x20'0000;
 constexpr u64 kernel_base = ram_base + kernel_offset;
-constexpr std::size_t header_size = 64;
+constexpr std::size_t header_size = mymtest::kernel_header_size;
 /// The kernel's first instruction after its header.
 constexpr u64 kernel_code = kernel_base + header_size;
 
@@ -56,21 +54,10 @@ constexpr u64 console = 0x4442'434e;
 constexpr i64 not_supported = -2;
 constexpr i64 invalid_parameter = -3;
 
-/// A kernel: the boot image header, which begins with a jump over itself,
-/// and then the given instructions.
+/// A kernel where Linux asks to be.
 std::vector<u8> kernel_image(std::initializer_list<u32> code, u64 load_offset = kernel_offset,
                              u64 image_size = 0, u64 flags = 0) {
-    std::vector<u8> file(header_size);
-    mym::store_le<u32>(file.data(), jal(zero, header_size));
-    mym::store_le<u64>(file.data() + 8, load_offset);
-    mym::store_le<u64>(file.data() + 16, image_size);
-    mym::store_le<u64>(file.data() + 24, flags);
-    mym::store_le<u32>(file.data() + 32, 2); // header version 0.2
-    std::memcpy(file.data() + 48, "RISCV\0\0", 8);
-    std::memcpy(file.data() + 56, "RSC\x05", 4);
-    const std::vector<u8> words = mymtest::bytes_of(code);
-    file.insert(file.end(), words.begin(), words.end());
-    return file;
+    return mymtest::kernel_image(code, load_offset, image_size, flags);
 }
 
 /// Room for a kernel where Linux puts it.
@@ -292,6 +279,19 @@ TEST(KernelBoot, IsNotMixedWithFirmwareBoot) {
 
     machine.run(1);
     EXPECT_MYM_ERROR(machine.load_kernel(kernel_image({spin()})), ErrorCode::invalid_state);
+}
+
+// BEH-BOOT-007, BEH-SBI-005, BEH-SBI-006: a whole kernel boot, from the
+// kernel's first instruction to the shutdown it asks the SBI for.
+TEST(KernelBoot, RunsAKernelToItsShutdown) {
+    Machine machine(mymtest::small_config());
+    machine.load_kernel(mymtest::greeting_kernel(0x1000));
+    const mym::RunResult result = machine.run(10);
+    EXPECT_EQ(result.reason, StopReason::power_off);
+    EXPECT_EQ(result.exit_code, 0u);
+    u8 byte = 0;
+    EXPECT_EQ(machine.uart_read(&byte, 1), 1u);
+    EXPECT_EQ(byte, 'K');
 }
 
 // BEH-BOOT-009: with no M-mode software, a trap that S-mode was not given
