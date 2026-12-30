@@ -453,7 +453,12 @@ inline u8* host_address(u64 address_plus_addend) noexcept {
 
 /// One hart: its state and the interpreter that advances it.
 ///
-/// Aligned so that no two harts of a machine share a cache line.
+/// Aligned so that no two harts of a machine share a cache line, which pads
+/// it: that is the point, and nothing to warn of.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 class alignas(64) Hart : public HartState {
 public:
     /// A store an instruction made, as the trace reports it.
@@ -829,5 +834,8 @@ private:
     /// How often execution has arrived at an address, by a hash of it.
     u16 heat_[heat_entries] = {};
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 } // namespace mym
