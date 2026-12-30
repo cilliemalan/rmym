@@ -1,5 +1,5 @@
 # rvmodel_macros.h
-# DUT-specific macro definitions for the mym RISC-V machine emulator (milestone 1).
+# DUT-specific macro definitions for the mym RISC-V machine emulator (milestone 2).
 # Derived from config/spike/spike-rv64-m/rvmodel_macros.h in riscv-arch-test.
 # SPDX-License-Identifier: BSD-3-Clause
 
@@ -11,6 +11,30 @@
 
 # mym has the standard machine-mode CSRs.
 #define STANDARD_SM_SUPPORTED
+
+##### STARTUP #####
+
+# Prepares the external interrupt source, in M-mode before anything else. The
+# UART (PLIC source 10) raises its transmitter-empty interrupt the moment that
+# interrupt is enabled, and holds it until the interrupt identification
+# register is read, which no test does. With priority 1 and both contexts'
+# thresholds at their reset value of 0, the source is pending in the PLIC from
+# here on, and an external interrupt is raised and cleared just by enabling
+# and disabling the source for a context: see "Machine Interrupts" below.
+.EQU MYM_UART_IER, 0x10000001
+.EQU MYM_UART_IER_THRE, 0x02
+.EQU MYM_PLIC_SOURCE, 10
+.EQU MYM_PLIC_PRIORITY, 0x0C000000 + 4 * MYM_PLIC_SOURCE
+.EQU MYM_PLIC_ENABLE_M, 0x0C002000 /* context 0: M-mode */
+.EQU MYM_PLIC_ENABLE_S, 0x0C002080 /* context 1: S-mode */
+
+#define RVMODEL_BOOT              \
+  li t0, MYM_UART_IER            ;\
+  li t1, MYM_UART_IER_THRE       ;\
+  sb t1, 0(t0)                   ;\
+  li t0, MYM_PLIC_PRIORITY       ;\
+  li t1, 1                       ;\
+  sw t1, 0(t0)
 
 ##### TERMINATION #####
 
@@ -78,7 +102,52 @@
 
 #define RVMODEL_MSIP_ADDRESS (CLINT_BASE_ADDRESS + 0x0)
 
-# There is no external interrupt source, so RVMODEL_SET_MEXT_INT and
-# RVMODEL_CLR_MEXT_INT are not defined (MEI_INTR_IMPL is false in the UDB config).
+# Machine external interrupt: enable or disable the UART's source for the
+# PLIC's M-mode context (see RVMODEL_BOOT). The _M flavours run in M-mode and
+# write the register themselves. The others run in S-mode or U-mode, possibly
+# with translation on, so they ask the test's M-mode handler (T-SBI) to store
+# a2 at a1.
+#define RVMODEL_SET_MEXT_INT_M(_R1, _R2)  \
+  li _R1, 1 << MYM_PLIC_SOURCE           ;\
+  li _R2, MYM_PLIC_ENABLE_M              ;\
+  sw _R1, 0(_R2)
+
+#define RVMODEL_CLR_MEXT_INT_M(_R1, _R2)  \
+  li _R2, MYM_PLIC_ENABLE_M              ;\
+  sw zero, 0(_R2)
+
+#define RVMODEL_SET_MEXT_INT(_R1, _R2)    \
+  li a1, MYM_PLIC_ENABLE_M               ;\
+  li a2, 1 << MYM_PLIC_SOURCE            ;\
+  RVTEST_TSBI_SW
+
+#define RVMODEL_CLR_MEXT_INT(_R1, _R2)    \
+  li a1, MYM_PLIC_ENABLE_M               ;\
+  li a2, 0                               ;\
+  RVTEST_TSBI_SW
+
+##### Supervisor Interrupts #####
+
+# Supervisor external interrupt: the same source, for the PLIC's S-mode
+# context. Supervisor software interrupts need no macro: the tests set
+# mip.SSIP.
+#define RVMODEL_SET_SEXT_INT_M(_R1, _R2)  \
+  li _R1, 1 << MYM_PLIC_SOURCE           ;\
+  li _R2, MYM_PLIC_ENABLE_S              ;\
+  sw _R1, 0(_R2)
+
+#define RVMODEL_CLR_SEXT_INT_M(_R1, _R2)  \
+  li _R2, MYM_PLIC_ENABLE_S              ;\
+  sw zero, 0(_R2)
+
+#define RVMODEL_SET_SEXT_INT(_R1, _R2)    \
+  li a1, MYM_PLIC_ENABLE_S               ;\
+  li a2, 1 << MYM_PLIC_SOURCE            ;\
+  RVTEST_TSBI_SW
+
+#define RVMODEL_CLR_SEXT_INT(_R1, _R2)    \
+  li a1, MYM_PLIC_ENABLE_S               ;\
+  li a2, 0                               ;\
+  RVTEST_TSBI_SW
 
 #endif // _RVMODEL_MACROS_H

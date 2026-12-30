@@ -17,7 +17,7 @@
         "value": "0x0000_0000"
       }
     },
-    "writable_fiom": false,
+    "writable_fiom": true,
     "writable_hpm_counters": {
       "len": 32,
       "value": "0x0000_0000"
@@ -28,7 +28,7 @@
     },
     "mcounteren_writable_bits": {
       "len": 32,
-      "value": "0x0000_0000"
+      "value": "0xFFFF_FFFF"
     },
     "hcounteren_writable_bits": {
       "len": 32,
@@ -65,13 +65,13 @@
     "medeleg": {
       "delegatable_bits": {
         "len": 64,
-        "value": "0x0000_0000_0000_0000"
+        "value": "0x0000_0000_0004_B3FE"
       }
     },
     "mideleg": {
       "delegatable_bits": {
         "len": "xlen",
-        "value": "0x0000_0000_0000_0000"
+        "value": "0x0000_0000_0000_0222"
       },
       "read_only_one_bits": {
         "len": "xlen",
@@ -124,12 +124,12 @@
     "invalid_physical_address": {
       "None": null
     },
-    "asidlen": 16,
+    "asidlen": 0,
     "vmidlen": 14,
     "pmp": {
       "grain": 0,
-      "count": 0,
-      "usable_count": 0,
+      "count": 64,
+      "usable_count": 16,
       "tor_supported": true,
       "na4_supported": true,
       "napot_supported": true
@@ -266,7 +266,7 @@
           "misaligned_atomicity_granule_size_exp": 0,
           "vector_misaligned_atomicity_granule_size_exp": 4,
           "reservability": "RsrvEventual",
-          "supports_cbo_zero": false,
+          "supports_cbo_zero": true,
           "supports_pte_read": true,
           "supports_pte_write": true
         },
@@ -292,7 +292,7 @@
           "supported": true
         },
         "external": {
-          "supported": false
+          "supported": true
         },
         "timer": {
           "supported": true
@@ -360,22 +360,22 @@
     },
     "S": {
       "mutable_misa": false,
-      "supported": false,
+      "supported": true,
       "interrupts": {
         "software": {
-          "supported": false
+          "supported": true
         },
         "external": {
-          "supported": false
+          "supported": true
         },
         "timer": {
-          "supported": false
+          "supported": true
         }
       }
     },
     "U": {
       "mutable_misa": false,
-      "supported": false
+      "supported": true
     },
     "H": {
       "mutable_misa": false,
@@ -432,7 +432,7 @@
       "supported": false
     },
     "Sstvecd": {
-      "supported": false
+      "supported": true
     },
     "Svukte": {
       "supported": false
@@ -444,31 +444,31 @@
       "supported": false
     },
     "Zic64b": {
-      "supported": false
+      "supported": true
     },
     "Zicbom": {
-      "supported": false
+      "supported": true
     },
     "Zicbop": {
-      "supported": false
+      "supported": true
     },
     "Zicboz": {
-      "supported": false
+      "supported": true
     },
     "Ziccamoa": {
-      "supported": false
+      "supported": true
     },
     "Ziccamoc": {
       "supported": false
     },
     "Ziccif": {
-      "supported": false
+      "supported": true
     },
     "Zicclsm": {
       "supported": true
     },
     "Ziccrse": {
-      "supported": false
+      "supported": true
     },
     "Zicfilp": {
       "supported": true
@@ -477,7 +477,7 @@
       "supported": false
     },
     "Zicond": {
-      "supported": false
+      "supported": true
     },
     "Zicntr": {
       "supported": true
@@ -489,16 +489,16 @@
       "supported": true
     },
     "Zihintntl": {
-      "supported": false
+      "supported": true
     },
     "Zihintpause": {
-      "supported": false
+      "supported": true
     },
     "Zihpm": {
       "supported": true
     },
     "Zimop": {
-      "supported": false
+      "supported": true
     },
     "Zmmul": {
       "supported": true
@@ -519,16 +519,16 @@
       "supported": false
     },
     "Zawrs": {
-      "supported": false,
+      "supported": true,
       "nto": {
         "is_nop": false
       },
       "sto": {
-        "is_nop": false
+        "is_nop": true
       }
     },
     "Zfa": {
-      "supported": false
+      "supported": true
     },
     "Zfbfmin": {
       "supported": false
@@ -537,7 +537,7 @@
       "supported": false
     },
     "Zfhmin": {
-      "supported": false
+      "supported": true
     },
     "Zfinx": {
       "supported": false
@@ -555,10 +555,10 @@
       "supported": true
     },
     "Zcb": {
-      "supported": false
+      "supported": true
     },
     "Zcmop": {
-      "supported": false
+      "supported": true
     },
     "Zba": {
       "supported": true
@@ -573,22 +573,22 @@
       "supported": true
     },
     "Zbkb": {
-      "supported": false
+      "supported": true
     },
     "Zbkc": {
       "supported": true
     },
     "Zbkx": {
-      "supported": false
+      "supported": true
     },
     "Zknd": {
-      "supported": false
+      "supported": true
     },
     "Zkne": {
-      "supported": false
+      "supported": true
     },
     "Zknh": {
-      "supported": false
+      "supported": true
     },
     "Zkr": {
       "supported": false,
@@ -658,22 +658,22 @@
       "supported": false
     },
     "Ssccptr": {
-      "supported": false
+      "supported": true
     },
     "Sscofpmf": {
       "supported": false
     },
     "Sscounterenw": {
-      "supported": false
+      "supported": true
     },
     "Sstc": {
-      "supported": false
+      "supported": true
     },
     "Sstvala": {
-      "supported": false
+      "supported": true
     },
     "Svade": {
-      "supported": false
+      "supported": true
     },
     "Svadu": {
       "supported": false
@@ -709,14 +709,14 @@
       "supported": false
     },
     "Svbare": {
-      "supported": false,
+      "supported": true,
       "sfence_vma_illegal_if_svbare_only": true
     },
     "Sv32": {
       "supported": false
     },
     "Sv39": {
-      "supported": false
+      "supported": true
     },
     "Sv48": {
       "supported": false

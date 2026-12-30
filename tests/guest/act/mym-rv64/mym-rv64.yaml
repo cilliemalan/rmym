@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/riscv/riscv-unified-db/main/spec/schemas/config_schema.json
-# UDB description of the mym machine (milestone 1) for the riscv-arch-test ACT4 framework.
+# UDB description of the mym machine (milestone 2) for the riscv-arch-test ACT4 framework.
 # sail.json in this directory must describe the same machine.
 ---
 $schema: config_schema.json#
 kind: architecture configuration
 type: fully configured
 name: mym-rv64
-description: mym RISC-V machine emulator, RV64GC with B and Zicfilp, M-mode only
+description: mym RISC-V machine emulator, RV64GC with B, the scalar crypto and cache-block extensions and Zicfilp; M, S and U modes with Sv39, PMP and Sstc
 implemented_extensions:
   - { name: A, version: "= 2.1.0" }
   - { name: B, version: "= 1.0.0" }
@@ -15,24 +15,62 @@ implemented_extensions:
   - { name: F, version: "= 2.2.0" }
   - { name: I, version: "= 2.1" }
   - { name: M, version: "= 2.0" }
+  - { name: S, version: "= 1.13.0" }
   - { name: Sm, version: "= 1.13.0" }
+  - { name: Ssccptr, version: "= 1.0.0" } # page tables are read from main memory
+  - { name: Sscounterenw, version: "= 1.0.0" } # every scounteren bit is writable
+  - { name: Sstc, version: "= 1.0.0" }
+  - { name: Sstvala, version: "= 1.0.0" } # stval holds the faulting address or instruction
+  - { name: Sstvecd, version: "= 1.0.0" } # stvec supports direct mode
+  - { name: Ssu64xl, version: "= 1.0.0" } # sstatus.UXL is 64
+  - { name: Sv39, version: "= 1.0.0" }
+  - { name: Svade, version: "= 1.0.0" }
+  - { name: Svbare, version: "= 1.0.0" }
+  - { name: U, version: "= 1.0.0" }
+  - { name: Za128rs, version: "= 1.0.0" } # UDB requires it of any machine with Za64rs
+  - { name: Za64rs, version: "= 1.0.0" } # a reservation is one naturally aligned access
   - { name: Zaamo, version: "= 1.0.0" }
   - { name: Zalrsc, version: "= 1.0.0" }
+  - { name: Zawrs, version: "= 1.0.0" }
   - { name: Zba, version: "= 1.0.0" }
   - { name: Zbb, version: "= 1.0.0" }
   - { name: Zbc, version: "= 1.0.0" }
-  - { name: Zbkc, version: "= 1.0.0" } # the clmul/clmulh subset of Zbc
+  - { name: Zbkb, version: "= 1.0.0" }
+  - { name: Zbkc, version: "= 1.0.0" }
+  - { name: Zbkx, version: "= 1.0.0" }
   - { name: Zbs, version: "= 1.0.0" }
   - { name: Zca, version: "= 1.0.0" }
+  - { name: Zcb, version: "= 1.0.0" }
   - { name: Zcd, version: "= 1.0.0" }
+  - { name: Zcmop, version: "= 1.0.0" }
+  - { name: Zfa, version: "= 1.0.0" }
+  - { name: Zfhmin, version: "= 1.0.0" }
+  - { name: Zic64b, version: "= 1.0.0" } # cache blocks are 64 bytes
+  - { name: Zicbom, version: "= 1.0.0" }
+  - { name: Zicbop, version: "= 1.0.0" }
+  - { name: Zicboz, version: "= 1.0.0" }
+  - { name: Ziccamoa, version: "= 1.0.0" } # main memory supports every AMO
+  - { name: Ziccif, version: "= 1.0.0" } # main memory supports atomic instruction fetch
   - { name: Zicclsm, version: "= 1.0.0" }
+  - { name: Ziccrse, version: "= 1.0.0" } # LR/SC on main memory eventually succeeds
   - { name: Zicfilp, version: "= 1.0.0" }
   - { name: Zicntr, version: "= 2.0" }
+  - { name: Zicond, version: "= 1.0" }
   - { name: Zicsr, version: "= 2.0" }
   - { name: Zifencei, version: "= 2.0.0" }
+  - { name: Zihintntl, version: "= 1.0.0" }
+  - { name: Zihintpause, version: "= 2.0.0" }
   - { name: Zihpm, version: "= 2.0.0" }
+  - { name: Zimop, version: "= 1.0.0" }
+  - { name: Zknd, version: "= 1.0.0" }
+  - { name: Zkne, version: "= 1.0.0" }
+  - { name: Zknh, version: "= 1.0.0" }
   - { name: Zmmul, version: "= 1.0.0" }
 params:
+  # Trap delegation: the writable bits of medeleg (every exception mym can raise below
+  # M-mode: 1-9, 12, 13, 15 and 18) and of mideleg (SSI, STI, SEI).
+  MEDELEG_DELEGATABLE: [false, true, true, true, true, true, true, true, true, true, false, false, true, true, false, true, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  MIDELEG_DELEGATABLE: [false, true, false, false, false, true, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
   NON_STANDARD_EXTENSION_IMPLEMENTED: false
   # A params. LR/SC/AMO need natural alignment; a misaligned address raises
   # address-misaligned (load for LR, store/AMO for SC and AMO).
@@ -51,14 +89,54 @@ params:
   # F params
   HW_MSTATUS_FS_DIRTY_UPDATE: precise
   MSTATUS_FS_LEGAL_VALUES: [0, 1, 2, 3]
+  # Zawrs params. wrs.nto returns at once, but is an illegal instruction below M-mode
+  # when mstatus.TW is set: a wait with a time limit of zero, which a NOP is not.
+  ZAWRS_NTO_IS_NOP: false
+  # Zicbom, Zicbop and Zicboz params
+  CACHE_BLOCK_SIZE: 64
+  FORCE_UPGRADE_CBO_INVAL_TO_FLUSH: false
   # Zicntr params
   TIME_CSR_IMPLEMENTED: true
-  # Sm params. There is no external interrupt source (no PLIC) in milestone 1.
-  MEI_INTR_IMPL: false
+  # U params. WFI is an illegal instruction in U-mode.
+  WFI_U_MODE: false
+  MUTABLE_MISA_U: false
+  U_MODE_ENDIANNESS: little
+  UXLEN: [64]
+  TRAP_ON_ECALL_FROM_U: true
+  # S params. satp.MODE is Bare or Sv39 and satp.ASID is read-only zero.
+  SEI_INTR_IMPL: true
+  SSI_INTR_IMPL: true
+  STI_INTR_IMPL: true
+  MUTABLE_MISA_S: false
+  ASID_WIDTH: 0
+  S_MODE_ENDIANNESS: little
+  SXLEN: [64]
+  REPORT_VA_IN_MTVAL_ON_LOAD_PAGE_FAULT: true
+  REPORT_VA_IN_MTVAL_ON_STORE_AMO_PAGE_FAULT: true
+  REPORT_VA_IN_MTVAL_ON_INSTRUCTION_PAGE_FAULT: true
+  REPORT_VA_IN_STVAL_ON_BREAKPOINT: true
+  REPORT_VA_IN_STVAL_ON_LOAD_MISALIGNED: true
+  REPORT_VA_IN_STVAL_ON_STORE_AMO_MISALIGNED: true
+  REPORT_VA_IN_STVAL_ON_INSTRUCTION_MISALIGNED: true
+  REPORT_VA_IN_STVAL_ON_LOAD_ACCESS_FAULT: true
+  REPORT_VA_IN_STVAL_ON_STORE_AMO_ACCESS_FAULT: true
+  REPORT_VA_IN_STVAL_ON_INSTRUCTION_ACCESS_FAULT: true
+  REPORT_VA_IN_STVAL_ON_LOAD_PAGE_FAULT: true
+  REPORT_VA_IN_STVAL_ON_STORE_AMO_PAGE_FAULT: true
+  REPORT_VA_IN_STVAL_ON_INSTRUCTION_PAGE_FAULT: true
+  REPORT_ENCODING_IN_STVAL_ON_ILLEGAL_INSTRUCTION: true
+  STVAL_WIDTH: 64
+  SCOUNTENABLE_EN: [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  STVEC_MODES: [0, 1]
+  STVEC_BASE_ALIGNMENT_VECTORED: 4
+  SATP_MODE_BARE: true
+  TRAP_ON_ECALL_FROM_S: true
+  MSTATUS_VS_LEGAL_VALUES: [0]
+  # Sm params. The UART's interrupt, through the PLIC, is the external interrupt source.
+  MEI_INTR_IMPL: true
   MSI_INTR_IMPL: true
   MTI_INTR_IMPL: true
   WFI_FINITE: false
-  WFI_U_MODE: false # no U-mode
   MXLEN: 64
   PRECISE_SYNCHRONOUS_EXCEPTIONS: true
   TRAP_ON_ECALL_FROM_M: true
@@ -94,8 +172,14 @@ params:
   MTVEC_BASE_ALIGNMENT_DIRECT: 4
   MTVEC_BASE_ALIGNMENT_VECTORED: 4
   MTVEC_ILLEGAL_WRITE_BEHAVIOR: custom
-  # No PMP.
-  NUM_PMP_ENTRIES: 0
+  # PMP: 16 entries with a 4-byte grain. pmpaddr16-63 and pmpcfg4-14 exist and are
+  # read-only zero.
+  NUM_PMP_ENTRIES: 64
+  NUM_USABLE_PMP_ENTRIES: 16
+  PMP_GRANULARITY: 2
+  PMP_NA4_SUPPORTED: true
+  PMP_NAPOT_SUPPORTED: true
+  PMP_TOR_SUPPORTED: true
   # Zihpm: mhpmcounter3-31 and mhpmevent3-31 exist and are read-only zero.
   HPM_COUNTER_EN: [false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
   HPM_COUNTER3_WIDTH: 64
@@ -131,9 +215,10 @@ params:
   # mcountinhibit exists and is read-only zero.
   MCOUNTINHIBIT_IMPLEMENTED: true
   COUNTINHIBIT_EN: [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
-  MCOUNTENABLE_EN: [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  # Every mcounteren bit is writable.
+  MCOUNTENABLE_EN: [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
   # Zicfilp params
   REPORT_CAUSE_IN_MTVAL_ON_LANDING_PAD_SOFTWARE_CHECK: true
-  # UDB requires these two with Zicfilp even though S-mode and H are absent.
   REPORT_CAUSE_IN_STVAL_ON_LANDING_PAD_SOFTWARE_CHECK: true
+  # UDB requires this with Zicfilp even though H is absent.
   REPORT_CAUSE_IN_VSTVAL_ON_LANDING_PAD_SOFTWARE_CHECK: true

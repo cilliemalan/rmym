@@ -26,7 +26,8 @@ Also needed: Python 3.11 or later, `make`, `git`, and `timeout` from coreutils.
   as `config/spike/spike-rv64-m/sail.json` from riscv-arch-test, with the
   comments removed.
 - `mym-rv64/rvmodel_macros.h`: how a test powers off with a pass or fail code,
-  prints to the UART, and reaches the CLINT.
+  prints to the UART, reaches the CLINT, and raises and clears the machine and
+  supervisor external interrupts.
 - `mym-rv64/link.ld`: the memory layout of a test: 256 MiB of RAM at
   `0x8000_0000`, less the top 4 KiB that holds the device tree.
 - `exclusions.txt`: tests that are allowed to fail, with the requirement that
@@ -79,7 +80,7 @@ under the names in `test_config.yaml`, or edit the three `*_exe` lines there
 (they accept absolute paths).
 
 The first run generates the test sources into `tests/` of the riscv-arch-test
-clone (about 3 minutes on 22 cores), then builds the ELFs (about 2 minutes).
+clone (about 3 minutes on 22 cores), then builds the ELFs (about 4 minutes).
 The ELFs are in `$ACT/work/mym-rv64/elfs`, and the list of selected suites is
 `$ACT/work/mym-rv64/test_list.md`.
 
@@ -105,23 +106,53 @@ bad and expected values, and stops at that first failed check.
 
 ## What the configuration selects
 
-For milestone 1 the framework selects 455 tests: the unprivileged suites I, M,
-Zmmul, Zaamo, Zalrsc, F, D, Zca, Zcd, Zba, Zbb, Zbc, Zbkc, Zbs, Zicsr,
-Zicntr, Zihpm, Zifencei and Zicclsm, and the machine-mode privileged suites
-Sm, Exceptions, Interrupts, ZicsrF and Zicfilp.
+For milestone 2 the framework selects 845 tests, in 58 suites:
+
+- unprivileged: I, M, Zmmul, Zaamo, Zalrsc, F, D, Zfa, Zfhmin, Zca, Zcb, Zcd,
+  Zcmop, Zba, Zbb, Zbc, Zbs, Zbkb, Zbkc, Zbkx, Zknd, Zkne, Zknh, Zicond,
+  Zicbom, Zicbop, Zicboz, Zimop, Zihintntl, Zihintpause, Zicsr, Zicntr, Zihpm,
+  Zifencei and Zicclsm;
+- privileged: Sm, S, U, Exceptions, Interrupts, PMP, Sv, Svade, Svbare, Sstc,
+  Sstvala, Sstvecd, Ssccptr, Sscounterenw, Ssu64xl, Zawrs, Za64rs, Zic64b,
+  Ziccamoa, Ziccif, Ziccrse, ZicsrF and Zicfilp.
+
+`test_list.md` in the work directory has the number of tests in each.
 
 Not selected, because `mym-rv64.yaml` does not declare them: every test that
-needs S or U mode, virtual memory, the hypervisor or vector extensions, PMP
-(`NUM_PMP_ENTRIES: 0`), debug triggers (Sdtrig), and every extension mym does
-not implement yet. When mym gains one of these, declare it in both
-`mym-rv64.yaml` and `sail.json`.
+needs the hypervisor or vector extensions, Sv48 or Sv57, Svadu, Svinval,
+Svnapot, Svpbmt, Smepmp, Smstateen, Sscofpmf, debug triggers (Sdtrig), Zfh
+beyond Zfhmin, Zacas, Zabha, Zkr, Zicfiss, and every other extension mym does
+not implement. When mym gains one of these, declare it in both `mym-rv64.yaml`
+and `sail.json`. Within the selected suites, the tests that wait for a WFI to
+time out are left out (`WFI_FINITE: false`): on mym a WFI waits until an
+interrupt is pending.
 
-Three points of the configuration are worth knowing:
+These points of the configuration are worth knowing:
 
-- Zbkc is declared because UDB requires it of any machine with Zbc. It is the
-  `clmul` and `clmulh` subset of Zbc.
-- `MEI_INTR_IMPL` is false because milestone 1 has no PLIC, so no test raises
-  a machine external interrupt. See `exclusions.txt` for the consequence.
+- Some extensions are declared because UDB requires them: Zbkc of any machine
+  with Zbc (it is the `clmul` and `clmulh` subset), and Za128rs of any machine
+  with Za64rs.
+- Ssccptr, Sscounterenw, Sstvala, Sstvecd, Ssu64xl, Za64rs, Zic64b, Ziccamoa,
+  Ziccif and Ziccrse name properties of a machine, not instructions or CSRs.
+  mym has each property, so they are declared and their tests run, although
+  mym does not list them in the ISA string of its device tree.
+- The external interrupts come from the UART through the PLIC. `RVMODEL_BOOT`
+  enables the UART's transmitter-empty interrupt, which stays raised, and
+  gives its PLIC source a priority. A test then raises or clears the machine
+  or supervisor external interrupt by enabling or disabling that source for
+  the PLIC's M-mode or S-mode context. Below M-mode the write goes through the
+  tests' M-mode handler, since the test may have translation on. The Sail
+  reference runs its own build of each test, which uses Sail's interrupt
+  generator instead.
+- `NUM_PMP_ENTRIES` is 64 and `NUM_USABLE_PMP_ENTRIES` is 16 (`pmp.count` and
+  `pmp.usable_count` in `sail.json`): the CSRs of all 64 entries exist, and
+  those of entries 16 to 63 are read-only zero.
+- `ZAWRS_NTO_IS_NOP` is false (`Zawrs.nto.is_nop` in `sail.json`). `wrs.nto`
+  returns at once on mym, but below M-mode with `mstatus.TW` set it is an
+  illegal instruction, at once, as a wait with a time limit of zero. Sail
+  modelled as a NOP would never raise that exception. Modelled as a wait, it
+  raises it after its time limit, and the tests do not depend on how long
+  that takes. `wrs.sto` never traps on mym, which is Sail's NOP.
 - `platform.reservation` in `sail.json` says that a store-conditional succeeds
   only with the address and size of the load-reserved, and that neither `mret`
   nor a store by the same hart ends a reservation. mym compares the value

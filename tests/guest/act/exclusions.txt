@@ -47,11 +47,3 @@ F-fsub.s-01 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to 
 F-fsub.s-03 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
 F-fsub.s-04 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even
 ZicsrF-00 BEH-FP-005 round-to-nearest-max-magnitude arithmetic rounds ties to even (cp_frm_reserved_static_rm frm5/6/7_rmm)
-
-# mie.MEIE (bit 11) is writable on mym, but milestone 1 has no PLIC, so
-# nothing can raise a machine external interrupt and the configuration says
-# MEI_INTR_IMPL: false. The Sail reference then makes mie.MEIE read-only zero.
-# Every failing check is a mie read after bit 11 was set. To be removed when
-# the PLIC arrives in milestone 2 and the configuration declares it.
-Sm_mcsr_access-00 BEH-DEV-020 mie.MEIE is writable before the PLIC exists (mie_csrrw1, mie_csrs_all)
-Sm_mcsr_walk-01 BEH-DEV-020 mie.MEIE is writable before the PLIC exists (mie_set_bit_11, then every mie_clr_bit_N)
