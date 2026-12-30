@@ -39,6 +39,9 @@ changes.
 - `exclusions.txt`: tests that are allowed to fail, with the requirement that
   justifies each.
 - `run_arch_tests.py`: runs the ELFs on mym.
+- `COPYING.BSD`: the BSD 3-Clause licence of riscv-arch-test, copied from it.
+  `rvmodel_macros.h`, `link.ld` and `sail.json` in `mym-rv64/` are derived from
+  riscv-arch-test and remain under that licence, not mym's MIT licence.
 
 ## Install the prerequisites
 
