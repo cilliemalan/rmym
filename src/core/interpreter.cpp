@@ -15,6 +15,7 @@
 #include "core/encoding.hpp"
 #include "core/fp.hpp"
 #include "core/host/atomic.hpp"
+#include "core/host/fma.hpp"
 #include "core/rvc.hpp"
 
 namespace mym {
@@ -211,7 +212,9 @@ constexpr Bits inject_sign(u32 kind, Bits a, Bits b) noexcept {
 /// The fused operations, numbered madd, msub, nmsub, nmadd.
 template <typename Bits>
 inline Bits fused(u32 operation, Bits a, Bits b, Bits c, u32& flags) noexcept {
-    if (fp::is_invalid_product(a, b)) {
+    // What RISC-V defines exactly and hosts or their libraries get wrong.
+    if (fp::is_invalid_product(a, b) || fp::is_signalling(a) || fp::is_signalling(b) ||
+        fp::is_signalling(c)) {
         flags |= fp::flag::invalid;
     }
     if ((operation & 2) != 0) {
@@ -220,7 +223,7 @@ inline Bits fused(u32 operation, Bits a, Bits b, Bits c, u32& flags) noexcept {
     if ((operation & 1) != 0) {
         c = fp::negate(c);
     }
-    return fp::result(std::fma(fp::value(a), fp::value(b), fp::value(c)));
+    return fp::result(host::fused_multiply_add(fp::value(a), fp::value(b), fp::value(c)));
 }
 
 } // namespace
@@ -1242,6 +1245,10 @@ bool Hart::execute_fp(u32 insn) {
         f[rd] = is_double ? fp::result(std::sqrt(fp::value(a)))
                           : fp::box(fp::result(std::sqrt(fp::value(fp::unbox(a)))));
         end_rounding();
+        // Not every host's library raises this for a signalling NaN.
+        if (is_double ? fp::is_signalling(a) : fp::is_signalling(fp::unbox(a))) {
+            fflags |= fp::flag::invalid;
+        }
         break;
 
     case 0x04: // fsgnj, fsgnjn, fsgnjx

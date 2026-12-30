@@ -33,6 +33,7 @@ add_library(mymcore STATIC
     hart.cpp
     hart.hpp
     host/atomic.hpp
+    host/fma.hpp
     host/memory.hpp
     interpreter.cpp
     machine.cpp

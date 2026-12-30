@@ -80,7 +80,11 @@ collected only when the guest reads them or the slice ends, so an arithmetic
 instruction costs nothing for flags. The caller's environment is saved and
 restored around each slice (INT-C-005). What hosts disagree on is done in
 integer arithmetic instead: conversion to integers, comparisons, minimum and
-maximum, classification, and canonical NaNs.
+maximum, classification, and canonical NaNs. The invalid flag of a square root
+or fused multiply-add of a signalling NaN is set that way too, since not every
+host's library raises it. Fused multiply-add is `src/core/host/fma.hpp`: the
+C++ library's, except with MSVC on AArch64, whose library computes it in
+software with the wrong flags, where the host's instruction is used.
 
 ## Memory access
 
