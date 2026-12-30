@@ -2,6 +2,7 @@
 
 #include "core/bus.hpp"
 #include "core/devices/clint.hpp"
+#include "core/devices/plic.hpp"
 #include "core/devices/power.hpp"
 #include "core/devices/uart.hpp"
 #include "core/error.hpp"
@@ -33,6 +34,7 @@ using UartTest = Fixture;
 using ClintTest = Fixture;
 using PowerTest = Fixture;
 using BusTest = Fixture;
+using PlicTest = Fixture;
 
 } // namespace
 
@@ -160,7 +162,7 @@ TEST_F(ClintTest, TimeCanBeSetAndGoesOnAdvancing) {
     write(clint, 0xbff8, 100, 8);
     write(clint, 0x4000, 103, 8);
     EXPECT_EQ(hart.pending_interrupts() & mym::interrupt::mti, 0u);
-    EXPECT_EQ(hart.timer_deadline(), 1330u);
+    EXPECT_EQ(hart.next_timer_event(false), 1330u);
     hart.clock = 1330;
     EXPECT_NE(hart.pending_interrupts() & mym::interrupt::mti, 0u);
     write(clint, 0xbff8, 0, 8); // setting time back takes the interrupt away
@@ -258,4 +260,131 @@ TEST_F(BusTest, ResetZeroesRam) {
     u64 value = 1;
     EXPECT_TRUE(bus.read(hart, mym::platform::ram_base + 0x5000, 8, value));
     EXPECT_EQ(value, 0u);
+}
+
+// --- PLIC (BEH-DEV-020) -----------------------------------------------------------
+
+namespace {
+
+constexpr u64 plic_pending = 0x1000;
+constexpr u64 plic_enable_m = 0x2000;
+constexpr u64 plic_enable_s = 0x2080;
+constexpr u64 plic_threshold_m = 0x20'0000;
+constexpr u64 plic_claim_m = 0x20'0004;
+constexpr u64 plic_threshold_s = 0x20'1000;
+constexpr u64 plic_claim_s = 0x20'1004;
+
+constexpr u64 plic_priority(unsigned source) {
+    return 4 * u64{source};
+}
+
+} // namespace
+
+TEST_F(PlicTest, RegistersAreWarl) {
+    mym::Plic plic(&hart, 1);
+    write(plic, plic_priority(10), 0xffff'ffff, 4);
+    EXPECT_EQ(read(plic, plic_priority(10), 4), 7u);
+    write(plic, plic_priority(0), 5, 4);
+    EXPECT_EQ(read(plic, plic_priority(0), 4), 0u) << "there is no source 0";
+    write(plic, plic_enable_s, 0xffff'ffff, 4);
+    EXPECT_EQ(read(plic, plic_enable_s, 4), 0xffff'fffeu);
+    EXPECT_EQ(read(plic, plic_enable_m, 4), 0u) << "each context has its own enables";
+    write(plic, plic_threshold_m, 0xff, 4);
+    EXPECT_EQ(read(plic, plic_threshold_m, 4), 7u);
+    EXPECT_EQ(read(plic, 0x2100, 4), 0u) << "a context that does not exist";
+
+    u64 value = 0;
+    EXPECT_FALSE(plic.read(hart, plic_priority(1), 8, value));
+    EXPECT_FALSE(plic.read(hart, plic_priority(1) + 1, 1, value));
+    EXPECT_FALSE(plic.write(hart, plic_claim_m, 2, 1));
+}
+
+TEST_F(PlicTest, RaisesTheLineOfEachContextThatWantsTheSource) {
+    mym::Plic plic(&hart, 1);
+    write(plic, plic_priority(10), 3, 4);
+    write(plic, plic_enable_s, 1u << 10, 4);
+    plic.set_level(10, true);
+    EXPECT_EQ(read(plic, plic_pending, 4), 1u << 10);
+    EXPECT_TRUE(hart.seip.load());
+    EXPECT_FALSE(hart.meip.load()) << "the M-mode context has not enabled it";
+
+    write(plic, plic_threshold_s, 3, 4);
+    EXPECT_FALSE(hart.seip.load()) << "the priority must exceed the threshold";
+    write(plic, plic_threshold_s, 2, 4);
+    EXPECT_TRUE(hart.seip.load());
+    write(plic, plic_enable_m, 1u << 10, 4);
+    EXPECT_TRUE(hart.meip.load());
+    plic.set_level(10, false);
+    EXPECT_FALSE(hart.seip.load());
+    EXPECT_FALSE(hart.meip.load());
+    EXPECT_EQ(read(plic, plic_pending, 4), 0u);
+
+    write(plic, plic_priority(10), 0, 4);
+    plic.set_level(10, true);
+    EXPECT_FALSE(hart.meip.load()) << "priority 0 never interrupts";
+}
+
+TEST_F(PlicTest, ClaimAndCompletion) {
+    mym::Plic plic(&hart, 1);
+    for (const unsigned source : {3u, 7u, 9u}) {
+        write(plic, plic_priority(source), source == 7 ? 5 : 2, 4);
+        plic.set_level(source, true);
+    }
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 0u) << "nothing is enabled for the context";
+    write(plic, plic_enable_m, (1u << 3) | (1u << 7) | (1u << 9), 4);
+    write(plic, plic_threshold_m, 7, 4);
+    EXPECT_FALSE(hart.meip.load());
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 7u) << "a claim ignores the threshold";
+    write(plic, plic_threshold_m, 0, 4);
+    EXPECT_EQ(read(plic, plic_pending, 4), (1u << 3) | (1u << 9))
+        << "a claimed source is not pending";
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 3u) << "the lowest number among equal priorities";
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 9u);
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 0u);
+    EXPECT_FALSE(hart.meip.load());
+
+    // Completing a source whose line is still high makes it pending again.
+    write(plic, plic_claim_m, 7, 4);
+    EXPECT_TRUE(hart.meip.load());
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 7u);
+    plic.set_level(7, false);
+    write(plic, plic_claim_m, 7, 4);
+    EXPECT_FALSE(hart.meip.load());
+
+    // Completion is ignored for a source the context has not enabled.
+    write(plic, plic_enable_m, 1u << 3, 4);
+    write(plic, plic_claim_m, 9, 4);
+    write(plic, plic_enable_m, (1u << 3) | (1u << 9), 4);
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 0u) << "9 is still claimed";
+    write(plic, plic_claim_m, 9, 4);
+    EXPECT_EQ(read(plic, plic_claim_m, 4), 9u);
+
+    plic.reset();
+    EXPECT_EQ(read(plic, plic_enable_m, 4), 0u);
+    EXPECT_EQ(read(plic, plic_pending, 4), 0u);
+}
+
+// BEH-DEV-030: the UART's interrupt reaches the hart through the PLIC.
+TEST_F(PlicTest, CarriesTheUartInterrupt) {
+    mym::Plic plic(&hart, 1);
+    mym::Uart uart;
+    uart.connect(plic, mym::platform::uart_interrupt);
+    write(plic, plic_priority(mym::platform::uart_interrupt), 1, 4);
+    write(plic, plic_enable_s, 1u << mym::platform::uart_interrupt, 4);
+
+    const u8 byte = 'k';
+    uart.supply(&byte, 1);
+    EXPECT_FALSE(hart.seip.load()) << "the receive interrupt is not enabled";
+    write(uart, 1, 0x01);
+    EXPECT_TRUE(hart.seip.load());
+    EXPECT_NE(hart.pending_interrupts() & mym::interrupt::sei, 0u);
+    EXPECT_EQ(read(plic, plic_claim_s, 4), mym::platform::uart_interrupt);
+    EXPECT_EQ(read(uart, 0), 'k');
+    write(plic, plic_claim_s, mym::platform::uart_interrupt, 4);
+    EXPECT_FALSE(hart.seip.load()) << "reading the byte dropped the line";
+
+    write(uart, 1, 0x02); // the transmitter is always empty
+    EXPECT_TRUE(hart.seip.load());
+    EXPECT_EQ(read(uart, 2) & 0x0f, 0x02u);
+    EXPECT_FALSE(hart.seip.load()) << "reading the cause acknowledges it";
 }

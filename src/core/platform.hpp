@@ -12,8 +12,14 @@ inline constexpr u64 power_size = 0x1000;
 inline constexpr u64 clint_base = 0x0200'0000;
 inline constexpr u64 clint_size = 0x1'0000;
 
+inline constexpr u64 plic_base = 0x0c00'0000;
+inline constexpr u64 plic_size = 0x60'0000;
+/// The highest interrupt source number of the PLIC.
+inline constexpr u32 plic_sources = 31;
+
 inline constexpr u64 uart_base = 0x1000'0000;
 inline constexpr u64 uart_size = 0x100;
+inline constexpr u32 uart_interrupt = 10;
 
 inline constexpr u64 ram_base = 0x8000'0000;
 
@@ -29,9 +35,23 @@ inline constexpr u32 default_instructions_per_tick = 100;
 /// Nominal UART input clock reported in the device tree. It has no effect.
 inline constexpr u32 uart_clock_frequency = 3'686'400;
 
-/// The ISA string reported in the device tree, in canonical order.
+/// The ISA string reported in the device tree, in canonical order, and the
+/// same extensions one by one. The differential tests configure the reference
+/// simulator from the same list (tests/guest/run_guest_tests.py).
 inline constexpr const char* isa_string =
-    "rv64imafdc_zicclsm_zicfilp_zicntr_zicsr_zifencei_zihpm_zba_zbb_zbc_zbs";
+    "rv64imafdc_zicbom_zicbop_zicboz_zicclsm_zicfilp_zicntr_zicond_zicsr_zifencei_zihintntl"
+    "_zihintpause_zihpm_zimop_zawrs_zfa_zfhmin_zca_zcb_zcd_zcmop_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs"
+    "_zknd_zkne_zknh_sstc_svade";
+inline constexpr const char* isa_extensions[] = {
+    "i",           "m",       "a",       "f",      "d",      "c",      "zicbom",   "zicbop",
+    "zicboz",      "zicclsm", "zicfilp", "zicntr", "zicond", "zicsr",  "zifencei", "zihintntl",
+    "zihintpause", "zihpm",   "zimop",   "zawrs",  "zfa",    "zfhmin", "zca",      "zcb",
+    "zcd",         "zcmop",   "zba",     "zbb",    "zbc",    "zbkb",   "zbkc",     "zbkx",
+    "zbs",         "zknd",    "zkne",    "zknh",   "sstc",   "svade",
+};
+
+/// The block size of the cache-block instructions, in bytes.
+inline constexpr u32 cache_block_size = 64;
 
 inline constexpr u64 page_size = 4096;
 inline constexpr unsigned page_shift = 12;

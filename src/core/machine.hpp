@@ -9,6 +9,7 @@
 #include "core/bits.hpp"
 #include "core/bus.hpp"
 #include "core/devices/clint.hpp"
+#include "core/devices/plic.hpp"
 #include "core/devices/power.hpp"
 #include "core/devices/uart.hpp"
 #include "core/hart.hpp"
@@ -43,6 +44,7 @@ enum class StopReason : u32 {
     reset = 4,
     stop_requested = 5,
     fatal_error = 6,
+    trace_full = 7,
 };
 
 struct RunResult {
@@ -62,9 +64,35 @@ inline constexpr u32 f0 = 32;
 inline constexpr u32 pc = 64;
 } // namespace reg
 
+/// The instruction trace (INT-DBG-004). The trace is a sequence of records,
+/// each a header followed by its changes, all little-endian:
+///
+///   header (24 bytes)                  change (24 bytes)
+///   u32 size of the record in bytes    u8  kind
+///   u8  kind                           u8  size in bytes of a memory change
+///   u8  privilege mode before it       u16 register number or CSR address
+///   u16 hart                           u32 zero
+///   u64 program counter                u64 virtual address of a memory change
+///   u32 instruction bits               u64 new value
+///   u32 number of changes
+namespace trace {
+inline constexpr u8 retired = 0;
+inline constexpr u8 trap = 1;
+inline constexpr u8 integer_register = 0;
+inline constexpr u8 float_register = 1;
+inline constexpr u8 csr = 2;
+inline constexpr u8 memory = 3;
+inline constexpr std::size_t header_size = 24;
+inline constexpr std::size_t change_size = 24;
+/// No record is longer than this.
+inline constexpr std::size_t max_record_size = 4096;
+/// A slice ends with StopReason::trace_full once this many bytes are unread.
+inline constexpr std::size_t buffer_limit = std::size_t{1} << 20;
+} // namespace trace
+
 /// An emulated RISC-V machine: harts, memory and devices.
 ///
-/// Milestone 1: one hart, run on the caller's thread by the interpreter.
+/// One hart, run on the caller's thread by the interpreter.
 ///
 /// Operations that are refused throw Error and leave the machine unchanged.
 /// Apart from request_stop, a machine is used by one thread at a time
@@ -129,6 +157,21 @@ public:
     void read_memory(u64 address, std::span<u8> out);
     void write_memory(u64 address, std::span<const u8> bytes);
 
+    /// Translates a virtual address as an access of the given kind by the
+    /// hart would be translated now. Throws Error(not_mapped) if the access
+    /// would fault.
+    u64 translate(u32 hart, u64 address, Access access);
+
+    /// Turns the instruction trace on or off. Records not yet read are kept.
+    void set_trace(bool enabled);
+    bool trace_enabled() const noexcept { return tracing_; }
+
+    /// Moves whole trace records into `buffer`, oldest first, and returns
+    /// how many bytes. Throws Error(invalid_argument) if there is a record
+    /// and `capacity` is too small for it; trace::max_record_size always
+    /// suffices.
+    std::size_t trace_read(u8* buffer, std::size_t capacity);
+
     void add_breakpoint(u32 hart, u64 address);
     void remove_breakpoint(u32 hart, u64 address);
 
@@ -160,6 +203,8 @@ private:
     RunResult advance(u64 end, bool stepping);
     StopReason run_hart(u64 end, bool stepping);
     bool is_breakpoint(u64 address) const noexcept;
+    void trace_begin();
+    void trace_end(u8 kind);
 
     MachineConfig config_;
     Bus bus_;
@@ -167,6 +212,7 @@ private:
     Clint clint_;
     Power power_;
     Hart hart_;
+    Plic plic_;
 
     std::vector<u8> device_tree_;
     u64 device_tree_address_ = 0;
@@ -178,6 +224,21 @@ private:
     std::atomic<bool> stop_requested_{false};
     /// Sorted.
     std::vector<u64> breakpoints_;
+
+    bool tracing_ = false;
+    /// Unread trace records, from trace_read_offset_ on.
+    std::vector<u8> trace_;
+    std::size_t trace_read_offset_ = 0;
+    /// The hart's state before the step being traced.
+    struct TraceSnapshot {
+        u64 pc = 0;
+        u32 privilege = 0;
+        u32 instruction = 0;
+        u64 x[32] = {};
+        u64 f[32] = {};
+        std::vector<u64> csrs;
+    };
+    TraceSnapshot trace_before_;
 };
 
 } // namespace mym

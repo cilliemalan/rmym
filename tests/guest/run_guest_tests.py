@@ -17,14 +17,17 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 
-# Spike configured as a mym machine (VER-DIFF-001): the same extensions, M-mode
-# only, no PMP, no debug triggers, and RAM where mym has it. Zicclsm is what
-# makes Spike allow misaligned accesses (BEH-ARCH-001). Keep in step with
-# mym::platform::isa_string.
+# Spike configured as a mym machine (VER-DIFF-001): the same extensions and
+# privilege modes, 16 PMP entries, no debug triggers, and RAM where mym has
+# it. Zicclsm is what makes Spike allow misaligned accesses (BEH-ARCH-001).
+# Keep in step with mym::platform::isa_string.
+ISA = ("rv64imafdc_zicbom_zicbop_zicboz_zicclsm_zicfilp_zicntr_zicond_zicsr_zifencei_zihintntl"
+       "_zihintpause_zihpm_zimop_zawrs_zfa_zfhmin_zca_zcb_zcd_zcmop_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs"
+       "_zknd_zkne_zknh_sstc_svade")
 SPIKE_ARGS = [
-    "--isa=rv64imafdc_zicclsm_zicfilp_zicntr_zicsr_zifencei_zihpm_zba_zbb_zbc_zbs",
-    "--priv=m",
-    "--pmpregions=0",
+    f"--isa={ISA}",
+    "--priv=msu",
+    "--pmpregions=16",
     "--triggers=0",
     "-m0x80000000:0x10000000",
     "--log-commits",

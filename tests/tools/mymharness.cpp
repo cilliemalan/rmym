@@ -7,10 +7,12 @@
 //       `tohost` symbol. Exits 0 if the program reported a pass.
 //
 //   mymharness diff <elf> <spike-commit-log> [--strict-fp] [--ignore-csr <number>]...
-//       Steps the program one instruction at a time alongside a log written
-//       by `spike --log-commits`, and checks every retired instruction's
-//       address, every register, CSR and memory change Spike logged, and
-//       that mym changed no other register (VER-DIFF-002). The value of an
+//       Steps the program one instruction at a time, with mym's trace on,
+//       alongside a log written by `spike --log-commits`. For every retired
+//       instruction it checks the trace record's address, instruction bits
+//       and privilege mode against Spike's, every register, CSR and memory
+//       change Spike logged against the machine, and that the trace reports
+//       no change Spike did not log (VER-DIFF-002, INT-DBG-004). The value of an
 //       ignored CSR is not compared, and what the guest reads from one is
 //       replaced with what Spike read, so that the two stay in step
 //       (VER-DIFF-004). The best-effort parts of floating point (BEH-FP-005)
@@ -259,6 +261,74 @@ bool logged(const std::vector<Change>& changes, u32 number) {
                        [number](const Change& change) { return change.number == number; });
 }
 
+/// One record of mym's trace (INT-DBG-004).
+struct TraceRecord {
+    struct Entry {
+        u8 kind = 0;
+        unsigned size = 0;
+        u32 number = 0;
+        u64 address = 0;
+        u64 value = 0;
+    };
+    u8 kind = 0;
+    u32 privilege = 0;
+    u64 pc = 0;
+    u32 instruction = 0;
+    std::vector<Entry> changes;
+};
+
+/// Takes the records the machine has traced since the last call.
+std::vector<TraceRecord> take_trace(mym::Machine& machine) {
+    std::vector<TraceRecord> records;
+    std::vector<u8> buffer(mym::trace::max_record_size);
+    for (;;) {
+        const std::size_t size = machine.trace_read(buffer.data(), buffer.size());
+        if (size == 0) {
+            return records;
+        }
+        for (std::size_t at = 0; at < size;) {
+            const u8* const header = buffer.data() + at;
+            TraceRecord record;
+            record.kind = header[4];
+            record.privilege = header[5];
+            record.pc = mym::load_le<u64>(header + 8);
+            record.instruction = mym::load_le<u32>(header + 16);
+            const u32 count = mym::load_le<u32>(header + 20);
+            for (u32 index = 0; index < count; ++index) {
+                const u8* const change =
+                    header + mym::trace::header_size + index * mym::trace::change_size;
+                record.changes.push_back(TraceRecord::Entry{
+                    change[0], change[1], mym::load_le<mym::u16>(change + 2),
+                    mym::load_le<u64>(change + 8), mym::load_le<u64>(change + 16)});
+            }
+            records.push_back(std::move(record));
+            at += mym::load_le<u32>(header);
+        }
+    }
+}
+
+/// The CSR whose logged write by Spike accounts for a change of `number` in
+/// mym's trace. Spike logs a write through a supervisor view under the
+/// view's address; the trace reports the register that holds the state.
+bool csr_logged(const std::vector<Change>& changes, u32 number) {
+    if (logged(changes, number)) {
+        return true;
+    }
+    switch (number) {
+    case mym::csr::mstatus:
+        return logged(changes, mym::csr::sstatus);
+    case mym::csr::mie:
+        return logged(changes, mym::csr::sie);
+    case mym::csr::mip:
+        return logged(changes, mym::csr::sip);
+    case mym::csr::fflags:
+    case mym::csr::frm:
+        return logged(changes, mym::csr::fcsr);
+    default:
+        return false;
+    }
+}
+
 int diff(const std::string& elf_path, const std::string& log_path,
          const std::set<u32>& ignored_csrs, bool strict_fp) {
     const auto elf = read_file(elf_path);
@@ -270,6 +340,7 @@ int diff(const std::string& elf_path, const std::string& log_path,
 
     mym::Machine machine;
     machine.load_elf(*elf);
+    machine.set_trace(true);
     mym::Hart& hart = machine.hart(0);
 
     u64 compared = 0;
@@ -310,25 +381,64 @@ int diff(const std::string& elf_path, const std::string& log_path,
         const u32 rounding_before = hart.frm;
         const std::array<u64, 32> x_before = std::to_array(hart.x);
         const std::array<u64, 32> f_before = std::to_array(hart.f);
-        u64 pc = 0;
         const u64 retired_before = hart.retired();
         for (int traps = 0; hart.retired() == retired_before; ++traps) {
             if (traps > 16) {
                 return mismatch(commit, "mym keeps trapping at pc", commit.pc, hart.pc);
             }
-            pc = hart.pc;
             const mym::RunResult result = machine.step(0);
             if (result.reason != mym::StopReason::breakpoint) {
                 return mismatch(commit, "unexpected stop reason", 0,
                                 static_cast<u64>(result.reason));
             }
         }
-
-        if (pc != commit.pc) {
-            return mismatch(commit, "pc", commit.pc, pc);
+        // The trace has a record for each trap on the way and, last, one for
+        // the instruction that retired.
+        const std::vector<TraceRecord> records = take_trace(machine);
+        if (records.empty() || records.back().kind != mym::trace::retired) {
+            return mismatch(commit, "no trace record of a retired instruction", 1, 0);
         }
-        if (commit.privilege != 3) {
-            return mismatch(commit, "privilege mode", commit.privilege, 3);
+        const TraceRecord& record = records.back();
+
+        if (record.pc != commit.pc) {
+            return mismatch(commit, "pc", commit.pc, record.pc);
+        }
+        if (record.instruction != commit.instruction) {
+            return mismatch(commit, "instruction bits", commit.instruction, record.instruction);
+        }
+        if (record.privilege != commit.privilege) {
+            return mismatch(commit, "privilege mode", commit.privilege, record.privilege);
+        }
+        // The trace must report nothing Spike did not log. What it reports
+        // is the machine's state, which is compared with Spike's below.
+        for (const TraceRecord::Entry& change : record.changes) {
+            bool expected = true;
+            switch (change.kind) {
+            case mym::trace::integer_register:
+                expected = logged(commit.x, change.number);
+                break;
+            case mym::trace::float_register:
+                expected = logged(commit.f, change.number);
+                break;
+            case mym::trace::csr:
+                expected =
+                    ignored_csrs.count(change.number) != 0 || csr_logged(commit.csr, change.number);
+                break;
+            default:
+                // Spike does not log what cbo.zero stores.
+                expected = (commit.instruction & 0xfff0'7fffu) == 0x0040'200fu ||
+                           std::any_of(commit.stores.begin(), commit.stores.end(),
+                                       [&](const MemoryWrite& store) {
+                                           return store.address == change.address;
+                                       });
+                break;
+            }
+            if (!expected) {
+                const std::string what = "traced change Spike did not log, kind " +
+                                         std::to_string(change.kind) + " number " +
+                                         std::to_string(change.number);
+                return mismatch(commit, what.c_str(), change.address, change.value);
+            }
         }
         // A read of an ignored CSR legitimately differs: adopt Spike's value.
         const bool is_csr_instruction =

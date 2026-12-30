@@ -145,8 +145,10 @@ std::vector<u8> FdtBuilder::finish() {
 }
 
 std::vector<u8> build_device_tree(const DeviceTreeConfig& config) {
-    // Phandles: one per hart's interrupt controller, then the power device.
-    const u32 power_phandle = config.hart_count + 1;
+    // Phandles: one per hart's interrupt controller, then the PLIC and the
+    // power device.
+    const u32 plic_phandle = config.hart_count + 1;
+    const u32 power_phandle = config.hart_count + 2;
     const auto hart_phandle = [](u32 hart) { return hart + 1; };
 
     FdtBuilder tree;
@@ -172,9 +174,18 @@ std::vector<u8> build_device_tree(const DeviceTreeConfig& config) {
         tree.property("compatible", "riscv");
         tree.property("riscv,isa", platform::isa_string);
         tree.property("riscv,isa-base", "rv64i");
-        tree.property("riscv,isa-extensions",
-                      {"i", "m", "a", "f", "d", "c", "zicclsm", "zicfilp", "zicntr", "zicsr",
-                       "zifencei", "zihpm", "zba", "zbb", "zbc", "zbs"});
+        {
+            std::string extensions;
+            for (const char* const extension : platform::isa_extensions) {
+                extensions += extension;
+                extensions.push_back('\0');
+            }
+            tree.property_raw("riscv,isa-extensions", extensions);
+        }
+        tree.property("mmu-type", "riscv,sv39");
+        tree.property_cells("riscv,cbom-block-size", {platform::cache_block_size});
+        tree.property_cells("riscv,cbop-block-size", {platform::cache_block_size});
+        tree.property_cells("riscv,cboz-block-size", {platform::cache_block_size});
         tree.begin_node("interrupt-controller");
         tree.property_cells("#interrupt-cells", {1});
         tree.property("interrupt-controller");
@@ -218,11 +229,33 @@ std::vector<u8> build_device_tree(const DeviceTreeConfig& config) {
     }
     tree.end_node();
 
+    tree.begin_node(unit_name("plic", platform::plic_base));
+    tree.property("compatible", {"sifive,plic-1.0.0", "riscv,plic0"});
+    tree.property_cells("reg", {high(platform::plic_base), low(platform::plic_base),
+                                high(platform::plic_size), low(platform::plic_size)});
+    tree.property_cells("#interrupt-cells", {1});
+    tree.property_cells("#address-cells", {0});
+    tree.property("interrupt-controller");
+    {
+        // Two contexts for each hart, in order: its M-mode external
+        // interrupt and its S-mode one.
+        std::string cells;
+        for (u32 hart = 0; hart < config.hart_count; ++hart) {
+            cells += cells_to_bytes({hart_phandle(hart), 11, hart_phandle(hart), 9});
+        }
+        tree.property_raw("interrupts-extended", cells);
+    }
+    tree.property_cells("riscv,ndev", {platform::plic_sources});
+    tree.property_cells("phandle", {plic_phandle});
+    tree.end_node();
+
     tree.begin_node(unit_name("serial", platform::uart_base));
     tree.property("compatible", "ns16550a");
     tree.property_cells("reg", {high(platform::uart_base), low(platform::uart_base),
                                 high(platform::uart_size), low(platform::uart_size)});
     tree.property_cells("clock-frequency", {platform::uart_clock_frequency});
+    tree.property_cells("interrupt-parent", {plic_phandle});
+    tree.property_cells("interrupts", {platform::uart_interrupt});
     tree.end_node();
 
     tree.end_node(); // soc

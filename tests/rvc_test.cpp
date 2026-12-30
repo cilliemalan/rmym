@@ -50,6 +50,23 @@ TEST(Compressed, ExpandsToTheEquivalentInstruction) {
         {0xc111, beq(a0, zero, 4), "c.beqz a0, .+4"},
         {0xfd7d, bne(a0, zero, -2), "c.bnez a0, .-2"},
         {0xa422, store_fp(8, sp, 8), "c.fsdsp fs0, 8(sp)"},
+        // Zcb.
+        {0x8128, lbu(a0, a0, 2), "c.lbu a0, 2(a0)"},
+        {0x8148, lbu(a0, a0, 1), "c.lbu a0, 1(a0)"},
+        {0x852c, load(5, a1, a0, 2), "c.lhu a1, 2(a0)"},
+        {0x854c, load(1, a1, a0, 0), "c.lh a1, 0(a0)"},
+        {0x896c, sb(a1, a0, 3), "c.sb a1, 3(a0)"},
+        {0x8d2c, store(1, a1, a0, 2), "c.sh a1, 2(a0)"},
+        {0x9d61, op_imm(0xff, 7, a0, a0), "c.zext.b a0"},
+        {0x9d65, op_imm(0x604, 1, a0, a0), "c.sext.b a0"},
+        {0x9d69, op32(0x04, 4, a0, a0, zero), "c.zext.h a0"},
+        {0x9d6d, op_imm(0x605, 1, a0, a0), "c.sext.h a0"},
+        {0x9d71, op32(0x04, 0, a0, a0, zero), "c.zext.w a0"},
+        {0x9d75, op_imm(0xfff, 4, a0, a0), "c.not a0"},
+        {0x9d4d, op(0x01, 0, a0, a0, a1), "c.mul a0, a1"},
+        // Zcmop: c.mop.1 to c.mop.15 do nothing.
+        {0x6081, nop(), "c.mop.1"},
+        {0x6781, nop(), "c.mop.15"},
     };
     for (const Case& c : cases) {
         EXPECT_EQ(expand_compressed(c.compressed), c.expanded) << c.name;
@@ -67,8 +84,10 @@ TEST(Compressed, RejectsReservedEncodings) {
         0x8002, // c.jr x0
         0x4002, // c.lwsp with rd = x0
         0x6002, // c.ldsp with rd = x0
-        0x9c41, // reserved in the c.subw group
-        0x8000, // Zcb: not implemented yet
+        0x9c79, // reserved among the one-operand Zcb instructions
+        0x9000, // reserved beside c.lbu
+        0x8c40, // c.sh with its reserved bit set
+        0x6601, // c.mop with an even register: reserved, as c.lui with zero is
     };
     for (const u16 encoding : reserved) {
         EXPECT_EQ(expand_compressed(encoding), 0u) << std::hex << encoding;

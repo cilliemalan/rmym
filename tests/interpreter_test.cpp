@@ -118,12 +118,13 @@ TEST(Interpreter, TrapsOnIllegalInstructions) {
         0x0000'0000,                 // defined illegal
         0xffff'ffff,                 // reserved long encoding
         op(0x7f, 0, a0, a0, a0),     // no such OP
-        0x1020'0073,                 // sret: there is no S-mode yet
-        csrr(a0, 0x180),             // satp: likewise
+        csrr(a0, 0x181),             // no such CSR
+        csrr(a0, 0x600),             // hstatus: there is no hypervisor extension
         csrw(mym::csr::mhartid, a0), // read-only CSR
         op_fp(0x00, 0, 0, 0, 0),     // fadd.s with FS off
         0x0000'0057,                 // vector: not implemented
-        op(0x07, 5, a0, a0, a0),     // czero.eqz: Zicond is not implemented yet
+        op(0x07, 1, a0, a0, a0),     // beside czero.eqz, and reserved
+        0x1040'0073,                 // beside wfi, and reserved
     };
     for (const u32 word : illegal) {
         TestMachine m({word});
@@ -157,7 +158,7 @@ TEST(Interpreter, TrapEntryAndMretSaveAndRestoreInterruptEnable) {
     u64 status = m.machine.read_csr(0, mym::csr::mstatus);
     EXPECT_EQ(status & mym::mstatus::mie, 0u);
     EXPECT_NE(status & mym::mstatus::mpie, 0u);
-    EXPECT_EQ(status & mym::mstatus::mpp, mym::mstatus::mpp) << "MPP is hardwired to M";
+    EXPECT_EQ(status & mym::mstatus::mpp, mym::mstatus::mpp) << "the trap came from M-mode";
     m.step();
     status = m.machine.read_csr(0, mym::csr::mstatus);
     EXPECT_NE(status & mym::mstatus::mie, 0u);
@@ -381,7 +382,7 @@ TEST(Csr, LegalisesWrites) {
     m.machine.write_csr(0, mym::csr::mepc, 0x8000'0003);
     EXPECT_EQ(m.machine.read_csr(0, mym::csr::mepc), 0x8000'0002u);
     m.machine.write_csr(0, mym::csr::mie, ~u64{0});
-    EXPECT_EQ(m.machine.read_csr(0, mym::csr::mie), 0x888u);
+    EXPECT_EQ(m.machine.read_csr(0, mym::csr::mie), 0xaaau);
     m.machine.write_csr(0, mym::csr::mscratch, 0x1234);
     EXPECT_EQ(m.machine.read_csr(0, mym::csr::mscratch), 0x1234u);
 }

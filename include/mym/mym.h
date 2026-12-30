@@ -46,6 +46,8 @@ typedef enum mym_status {
     MYM_ERROR_UNSUPPORTED = 5,
     /* An image is malformed, of the wrong kind, or does not fit in RAM. */
     MYM_ERROR_INVALID_IMAGE = 6,
+    /* A virtual address does not translate: the access would fault. */
+    MYM_ERROR_NOT_MAPPED = 7,
 
     /* Not a status. Keeps the enum 32 bits wide as values are added. */
     MYM_STATUS_MAX_ENUM = 0x7fffffff
@@ -157,6 +159,11 @@ typedef enum mym_stop_reason {
     MYM_STOP_REQUESTED = 5,
     /* A defect in mym. The machine will not run again until reset. */
     MYM_STOP_FATAL_ERROR = 6,
+    /*
+     * The instruction trace is on and holds MYM_TRACE_BUFFER_LIMIT unread
+     * bytes. Read it with mym_machine_trace_read and run again.
+     */
+    MYM_STOP_TRACE_FULL = 7,
 
     MYM_STOP_REASON_MAX_ENUM = 0x7fffffff
 } mym_stop_reason;
@@ -250,6 +257,73 @@ MYM_API mym_status mym_machine_remove_breakpoint(mym_machine* machine, uint32_t 
  * NULL.
  */
 MYM_API mym_status mym_machine_step(mym_machine* machine, uint32_t hart, mym_run_result* result);
+
+/* The kinds of memory access, for mym_machine_translate. */
+typedef enum mym_access {
+    MYM_ACCESS_READ = 1,
+    MYM_ACCESS_WRITE = 2,
+    MYM_ACCESS_EXECUTE = 4,
+
+    MYM_ACCESS_MAX_ENUM = 0x7fffffff
+} mym_access;
+
+/*
+ * Translates a guest virtual address to a physical one, as an access of the
+ * given kind by the hart would be translated now: with its privilege mode,
+ * page tables and physical memory protection. Changes nothing. Fails with
+ * MYM_ERROR_NOT_MAPPED if the access would fault.
+ */
+MYM_API mym_status mym_machine_translate(mym_machine* machine, uint32_t hart, uint64_t address,
+                                         mym_access access, uint64_t* physical);
+
+/*
+ * The instruction trace. While it is on, the machine records every retired
+ * instruction and every trap, and runs much more slowly. Turning it on or off
+ * never changes what the guest does. Records accumulate inside the machine
+ * until read; turning the trace off keeps those not yet read.
+ *
+ * A record is a 24-byte header followed by its changes, 24 bytes each. All
+ * fields are little-endian.
+ *
+ *   Header                                  Change
+ *   uint32  size of the record, in bytes    uint8   kind (MYM_TRACE_CHANGE_*)
+ *   uint8   kind (MYM_TRACE_RETIRED, _TRAP) uint8   bytes stored, for memory; else 8
+ *   uint8   privilege mode before: 0, 1, 3  uint16  register number or CSR address
+ *   uint16  hart                            uint32  zero
+ *   uint64  program counter                 uint64  virtual address, for memory; else 0
+ *   uint32  instruction bits                uint64  new value
+ *   uint32  number of changes
+ *
+ * A trap record is an exception or an interrupt taken at the program counter;
+ * its instruction bits are those found there, or zero if they could not be
+ * fetched, and its changes include the trap CSRs. Changes are listed for
+ * integer registers, floating-point registers, CSRs that hold state of their
+ * own (not views such as sstatus, and not the counters), and memory.
+ */
+#define MYM_TRACE_RETIRED 0u
+#define MYM_TRACE_TRAP 1u
+#define MYM_TRACE_CHANGE_X 0u
+#define MYM_TRACE_CHANGE_F 1u
+#define MYM_TRACE_CHANGE_CSR 2u
+#define MYM_TRACE_CHANGE_MEMORY 3u
+#define MYM_TRACE_HEADER_SIZE 24u
+#define MYM_TRACE_CHANGE_SIZE 24u
+/* No record is longer than this. */
+#define MYM_TRACE_RECORD_MAX 4096u
+/* A slice ends with MYM_STOP_TRACE_FULL once this many bytes are unread. */
+#define MYM_TRACE_BUFFER_LIMIT (1024u * 1024u)
+
+/* Turns the trace on (non-zero) or off (zero). */
+MYM_API mym_status mym_machine_set_trace(mym_machine* machine, int enabled);
+
+/*
+ * Takes whole trace records, oldest first, up to `capacity` bytes, and stores
+ * the number of bytes in *size. Fails with MYM_ERROR_INVALID_ARGUMENT if a
+ * record is waiting and capacity is too small for it; MYM_TRACE_RECORD_MAX
+ * is always enough.
+ */
+MYM_API mym_status mym_machine_trace_read(mym_machine* machine, void* buffer, size_t capacity,
+                                          size_t* size);
 
 #ifdef __cplusplus
 }

@@ -9,6 +9,7 @@ namespace {
 constexpr std::size_t header_size = 64;
 constexpr std::size_t program_header_size = 56;
 constexpr u16 type_executable = 2;
+constexpr u16 type_position_independent = 3;
 constexpr u16 machine_riscv = 243;
 constexpr u32 segment_load = 1;
 constexpr u16 program_header_count_escape = 0xffff;
@@ -34,7 +35,11 @@ ElfImage parse_elf(std::span<const u8> file) {
     if (file[4] != 2 || file[5] != 1 || file[6] != 1) {
         reject("ELF file is not 64-bit little-endian");
     }
-    if (field<u16>(file, 16) != type_executable) {
+    // A position-independent executable is loaded at the addresses it states
+    // and is not relocated: firmware built that way, such as OpenSBI,
+    // relocates itself.
+    const u16 type = field<u16>(file, 16);
+    if (type != type_executable && type != type_position_independent) {
         reject("ELF file is not an executable");
     }
     if (field<u16>(file, 18) != machine_riscv) {

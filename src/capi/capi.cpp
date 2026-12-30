@@ -27,6 +27,8 @@ mym_status status_of(mym::ErrorCode code) noexcept {
         return MYM_ERROR_UNSUPPORTED;
     case mym::ErrorCode::invalid_image:
         return MYM_ERROR_INVALID_IMAGE;
+    case mym::ErrorCode::not_mapped:
+        return MYM_ERROR_NOT_MAPPED;
     }
     return MYM_ERROR_INTERNAL;
 }
@@ -99,6 +101,8 @@ const char* mym_status_string(mym_status status) {
         return "unsupported";
     case MYM_ERROR_INVALID_IMAGE:
         return "invalid image";
+    case MYM_ERROR_NOT_MAPPED:
+        return "address not mapped";
     case MYM_STATUS_MAX_ENUM:
         break;
     }
@@ -299,3 +303,49 @@ mym_status mym_machine_step(mym_machine* machine, uint32_t hart, mym_run_result*
         }
     });
 }
+
+mym_status mym_machine_translate(mym_machine* machine, uint32_t hart, uint64_t address,
+                                 mym_access access, uint64_t* physical) {
+    if (physical != nullptr) {
+        *physical = 0;
+    }
+    if (machine == nullptr || physical == nullptr) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        *physical = machine->machine.translate(
+            hart, address, static_cast<mym::Access>(static_cast<mym::u8>(access)));
+    });
+}
+
+mym_status mym_machine_set_trace(mym_machine* machine, int enabled) {
+    if (machine == nullptr) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] { machine->machine.set_trace(enabled != 0); });
+}
+
+mym_status mym_machine_trace_read(mym_machine* machine, void* buffer, size_t capacity,
+                                  size_t* size) {
+    if (size != nullptr) {
+        *size = 0;
+    }
+    if (machine == nullptr || size == nullptr || !is_buffer(buffer, capacity)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded(
+        [&] { *size = machine->machine.trace_read(static_cast<mym::u8*>(buffer), capacity); });
+}
+
+// The constants of mym.h that restate the core's.
+static_assert(MYM_TRACE_HEADER_SIZE == mym::trace::header_size);
+static_assert(MYM_TRACE_CHANGE_SIZE == mym::trace::change_size);
+static_assert(MYM_TRACE_RECORD_MAX == mym::trace::max_record_size);
+static_assert(MYM_TRACE_BUFFER_LIMIT == mym::trace::buffer_limit);
+static_assert(MYM_TRACE_TRAP == mym::trace::trap && MYM_TRACE_CHANGE_MEMORY == mym::trace::memory);
+static_assert(MYM_TRACE_CHANGE_F == mym::trace::float_register &&
+              MYM_TRACE_CHANGE_CSR == mym::trace::csr);
+static_assert(static_cast<unsigned>(MYM_STOP_TRACE_FULL) ==
+              static_cast<unsigned>(mym::StopReason::trace_full));
+static_assert(static_cast<unsigned>(MYM_ACCESS_EXECUTE) ==
+              static_cast<unsigned>(mym::Access::execute));

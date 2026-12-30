@@ -54,6 +54,7 @@ TEST(CApi, DescribesStatuses) {
     EXPECT_STREQ(mym_status_string(MYM_ERROR_INVALID_STATE), "invalid state");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_UNSUPPORTED), "unsupported");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_INVALID_IMAGE), "invalid image");
+    EXPECT_STREQ(mym_status_string(MYM_ERROR_NOT_MAPPED), "address not mapped");
 }
 
 TEST(CApi, DescribesUnknownStatus) {
@@ -296,7 +297,7 @@ TEST(CApi, RegistersAndCsrs) {
     ASSERT_EQ(mym_machine_write_csr(m.machine, 0, 0x341, 0x8000'0001), MYM_OK); // mepc
     ASSERT_EQ(mym_machine_read_csr(m.machine, 0, 0x341, &value), MYM_OK);
     EXPECT_EQ(value, 0x8000'0000u);
-    EXPECT_EQ(mym_machine_read_csr(m.machine, 0, 0x180, &value), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_read_csr(m.machine, 0, 0x181, &value), MYM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(value, 0u);
     EXPECT_EQ(mym_machine_read_csr(m.machine, 0, 0x341, nullptr), MYM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(mym_machine_read_csr(nullptr, 0, 0x341, &value), MYM_ERROR_INVALID_ARGUMENT);
@@ -350,4 +351,116 @@ TEST(CApi, BreakpointsAndStep) {
     EXPECT_EQ(mym_machine_add_breakpoint(m.machine, 1, ram_base), MYM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(mym_machine_add_breakpoint(nullptr, 0, ram_base), MYM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(mym_machine_remove_breakpoint(nullptr, 0, ram_base), MYM_ERROR_INVALID_ARGUMENT);
+}
+
+TEST(CApi, Translate) {
+    const CMachine m;
+    uint64_t physical = 1;
+    // In M-mode at reset nothing is translated.
+    ASSERT_EQ(mym_machine_translate(m.machine, 0, ram_base + 0x123, MYM_ACCESS_READ, &physical),
+              MYM_OK);
+    EXPECT_EQ(physical, ram_base + 0x123);
+    ASSERT_EQ(mym_machine_translate(m.machine, 0, 0x1000, MYM_ACCESS_EXECUTE, &physical), MYM_OK)
+        << "translation does not ask whether anything is there";
+
+    // Sv39 with an empty root table, used for data through mstatus.MPRV.
+    ASSERT_EQ(mym_machine_write_csr(m.machine, 0, 0x180, (uint64_t{8} << 60) | 0x80010), MYM_OK);
+    ASSERT_EQ(mym_machine_write_csr(m.machine, 0, 0x300, (1u << 17) | (1u << 11)), MYM_OK);
+    physical = 1;
+    EXPECT_EQ(mym_machine_translate(m.machine, 0, ram_base, MYM_ACCESS_WRITE, &physical),
+              MYM_ERROR_NOT_MAPPED);
+    EXPECT_EQ(physical, 0u);
+    EXPECT_EQ(mym_machine_translate(m.machine, 0, ram_base, MYM_ACCESS_EXECUTE, &physical), MYM_OK)
+        << "fetches are still made in M-mode";
+
+    EXPECT_EQ(mym_machine_translate(m.machine, 1, ram_base, MYM_ACCESS_READ, &physical),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_translate(m.machine, 0, ram_base, static_cast<mym_access>(3), &physical),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_translate(m.machine, 0, ram_base, MYM_ACCESS_READ, nullptr),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_translate(nullptr, 0, ram_base, MYM_ACCESS_READ, &physical),
+              MYM_ERROR_INVALID_ARGUMENT);
+}
+
+// INT-DBG-004: the layout of a trace record, as mym.h documents it.
+TEST(CApi, Trace) {
+    const CMachine m;
+    m.load({li(a0, 9), spin()});
+    ASSERT_EQ(mym_machine_set_trace(m.machine, 1), MYM_OK);
+    ASSERT_EQ(mym_machine_step(m.machine, 0, nullptr), MYM_OK);
+
+    unsigned char record[MYM_TRACE_RECORD_MAX];
+    size_t size = 99;
+    EXPECT_EQ(mym_machine_trace_read(m.machine, record, 8, &size), MYM_ERROR_INVALID_ARGUMENT)
+        << "too small for the record";
+    EXPECT_EQ(size, 0u);
+    ASSERT_EQ(mym_machine_trace_read(m.machine, record, sizeof(record), &size), MYM_OK);
+    ASSERT_EQ(size, MYM_TRACE_HEADER_SIZE + MYM_TRACE_CHANGE_SIZE);
+    const unsigned char expected[] = {
+        48,
+        0,
+        0,
+        0,                 // size
+        MYM_TRACE_RETIRED, // kind
+        3,                 // M-mode
+        0,
+        0, // hart
+        0,
+        0,
+        0,
+        0x80,
+        0,
+        0,
+        0,
+        0, // pc
+        0x13,
+        0x05,
+        0x90,
+        0x00, // li a0, 9
+        1,
+        0,
+        0,
+        0, // one change
+        MYM_TRACE_CHANGE_X,
+        8,
+        10,
+        0,
+        0,
+        0,
+        0,
+        0, // x10, eight bytes
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0, // no address
+        9,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0, // the new value
+    };
+    EXPECT_EQ(std::memcmp(record, expected, sizeof(expected)), 0);
+    ASSERT_EQ(mym_machine_trace_read(m.machine, record, sizeof(record), &size), MYM_OK);
+    EXPECT_EQ(size, 0u);
+
+    // A full trace ends the slice.
+    mym_run_result result;
+    ASSERT_EQ(mym_machine_run(m.machine, 1'000'000, &result), MYM_OK);
+    EXPECT_EQ(result.reason, MYM_STOP_TRACE_FULL);
+    ASSERT_EQ(mym_machine_set_trace(m.machine, 0), MYM_OK);
+
+    EXPECT_EQ(mym_machine_set_trace(nullptr, 1), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_trace_read(nullptr, record, sizeof(record), &size),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_trace_read(m.machine, record, sizeof(record), nullptr),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_trace_read(m.machine, nullptr, 1, &size), MYM_ERROR_INVALID_ARGUMENT);
 }

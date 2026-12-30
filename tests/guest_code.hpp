@@ -119,6 +119,21 @@ inline constexpr u32 ecall = 0x0000'0073;
 inline constexpr u32 ebreak = 0x0010'0073;
 inline constexpr u32 mret = 0x3020'0073;
 inline constexpr u32 wfi = 0x1050'0073;
+inline constexpr u32 sret = 0x1020'0073;
+inline constexpr u32 sfence_vma = 0x1200'0073;
+constexpr u32 op_imm(u32 imm12, u32 funct3, u32 rd, u32 rs1) noexcept {
+    return mym::encode::i_type(imm12, rs1, funct3, rd, mym::opcode::op_imm);
+}
+/// A cache-block operation on the block at the address in rs1 (Zicbom, Zicboz).
+constexpr u32 cbo(u32 operation, u32 rs1) noexcept {
+    return mym::encode::i_type(operation, rs1, 2, 0, mym::opcode::misc_mem);
+}
+constexpr u32 load_fp(u32 funct3, u32 rd, u32 rs1, mym::i64 offset) noexcept {
+    return mym::encode::i_type(imm(offset), rs1, funct3, rd, mym::opcode::load_fp);
+}
+constexpr u32 store_fp(u32 funct3, u32 rs2, u32 rs1, mym::i64 offset) noexcept {
+    return mym::encode::s_type(imm(offset), rs2, rs1, funct3, mym::opcode::store_fp);
+}
 /// A landing pad with the given label (Zicfilp).
 constexpr u32 lpad(u32 label) noexcept {
     return auipc(zero, label);
@@ -188,8 +203,50 @@ struct TestMachine {
         machine.write_memory(address, bytes);
     }
 
+    /// Puts the hart in a privilege mode, as an xRET would.
+    void enter(mym::u32 mode) {
+        hart.privilege = mode;
+        hart.context_changed();
+    }
+
     mym::Machine machine;
     mym::Hart& hart;
+};
+
+/// Builds Sv39 page tables in guest RAM for tests. Tables are taken in turn
+/// from `next_table` on; the first is the root.
+struct PageTables {
+    static constexpr mym::u64 valid = 1, read = 2, write = 4, execute = 8, user = 16, accessed = 64,
+                              dirty = 128;
+    /// Everything a kernel page needs so that no access faults.
+    static constexpr mym::u64 kernel = valid | read | write | execute | accessed | dirty;
+
+    PageTables(TestMachine& test_machine, mym::u64 first_table)
+        : m(test_machine), root(first_table), next_table(first_table + 0x1000) {}
+
+    /// Maps the page (level 0), megapage (1) or gigapage (2) at `address`.
+    void map(mym::u64 address, mym::u64 physical, mym::u64 flags, int level = 0) {
+        mym::u64 table = root;
+        for (int at = 2; at > level; --at) {
+            const mym::u64 entry = table + ((address >> (12 + 9 * at)) & 0x1ff) * 8;
+            mym::u64 pte = m.read64(entry);
+            if ((pte & valid) == 0) {
+                pte = ((next_table >> 12) << 10) | valid;
+                next_table += 0x1000;
+                m.write64(entry, pte);
+            }
+            table = (pte >> 10) << 12;
+        }
+        m.write64(table + ((address >> (12 + 9 * level)) & 0x1ff) * 8,
+                  ((physical >> 12) << 10) | flags);
+    }
+
+    /// The satp value that turns these tables on.
+    mym::u64 satp() const { return (mym::u64{8} << 60) | (root >> 12); }
+
+    TestMachine& m;
+    mym::u64 root;
+    mym::u64 next_table;
 };
 
 } // namespace mymtest

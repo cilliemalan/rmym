@@ -5,6 +5,7 @@
 
 #include "core/bits.hpp"
 #include "core/host/memory.hpp"
+#include "core/platform.hpp"
 
 namespace mym {
 
@@ -53,6 +54,11 @@ public:
     /// A host pointer to `length` bytes of RAM at `address`, ready for use,
     /// or nullptr if any part of the range is outside RAM.
     u8* ram(u64 address, u64 length);
+
+    /// The guest physical address of a byte of RAM that ram() returned.
+    u64 address_of(const u8* memory) const noexcept {
+        return platform::ram_base + static_cast<u64>(memory - ram_.data());
+    }
 
     /// Reads `size` bytes (1, 2, 4 or 8) on behalf of `hart`, zero-extended.
     /// Returns false if the access faults.

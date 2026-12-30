@@ -45,8 +45,22 @@ u32 expand_quadrant0(u32 c) noexcept {
         return s_type(offset_w, rd, rs1, 2, opcode::store);
     case 7: // c.sd
         return s_type(offset_d, rd, rs1, 3, opcode::store);
-    default: // 4: Zcb, not implemented
-        return 0;
+    default: { // 4: Zcb
+        const u32 offset_b = (field(c, 5, 5) << 1) | field(c, 6, 6);
+        const u32 offset_h = field(c, 5, 5) << 1;
+        switch (field(c, 12, 10)) {
+        case 0: // c.lbu
+            return i_type(offset_b, rs1, 4, rd, opcode::load);
+        case 1: // c.lhu, c.lh
+            return i_type(offset_h, rs1, field(c, 6, 6) == 0 ? 5 : 1, rd, opcode::load);
+        case 2: // c.sb
+            return s_type(offset_b, rd, rs1, 0, opcode::store);
+        case 3: // c.sh
+            return field(c, 6, 6) == 0 ? s_type(offset_h, rd, rs1, 1, opcode::store) : 0;
+        default:
+            return 0;
+        }
+    }
     }
 }
 
@@ -62,7 +76,8 @@ u32 expand_quadrant1(u32 c) noexcept {
         return i_type(imm6, 0, 0, rd, opcode::op_imm);
     case 3: {
         if (imm6 == 0) {
-            return 0;
+            // Zcmop: c.mop.n, for odd registers up to x15, does nothing.
+            return (rd & 1) != 0 && rd < 16 ? i_type(0, 0, 0, 0, opcode::op_imm) : 0;
         }
         if (rd == sp) { // c.addi16sp
             const u32 imm = sign_extend((field(c, 12, 12) << 9) | (field(c, 6, 6) << 4) |
@@ -104,8 +119,25 @@ u32 expand_quadrant1(u32 c) noexcept {
             return r_type(0x20, rs2_prime, rd_prime, 0, rd_prime, opcode::op_32);
         case 1: // c.addw
             return r_type(0x00, rs2_prime, rd_prime, 0, rd_prime, opcode::op_32);
-        default: // reserved, or Zcb
-            return 0;
+        case 2: // c.mul (Zcb)
+            return r_type(0x01, rs2_prime, rd_prime, 0, rd_prime, opcode::op);
+        default: // Zcb, one operand
+            switch (field(c, 4, 2)) {
+            case 0: // c.zext.b
+                return i_type(0xff, rd_prime, 7, rd_prime, opcode::op_imm);
+            case 1: // c.sext.b
+                return i_type(0x604, rd_prime, 1, rd_prime, opcode::op_imm);
+            case 2: // c.zext.h
+                return r_type(0x04, 0, rd_prime, 4, rd_prime, opcode::op_32);
+            case 3: // c.sext.h
+                return i_type(0x605, rd_prime, 1, rd_prime, opcode::op_imm);
+            case 4: // c.zext.w
+                return r_type(0x04, 0, rd_prime, 0, rd_prime, opcode::op_32);
+            case 5: // c.not
+                return i_type(0xfff, rd_prime, 4, rd_prime, opcode::op_imm);
+            default:
+                return 0;
+            }
         }
     }
     case 5: { // c.j

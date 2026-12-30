@@ -11,6 +11,7 @@
 /// conversion to integers (BEH-FP-002, BEH-FP-003).
 namespace mym::fp {
 
+inline constexpr u16 canonical_nan16 = 0x7e00u;
 inline constexpr u32 canonical_nan32 = 0x7fc0'0000u;
 inline constexpr u64 canonical_nan64 = 0x7ff8'0000'0000'0000u;
 
@@ -42,6 +43,14 @@ constexpr u32 unbox(u64 reg) noexcept {
 /// A single-precision value as it is stored in a 64-bit register.
 constexpr u64 box(u32 value) noexcept {
     return 0xffff'ffff'0000'0000u | value;
+}
+
+/// The half-precision value held in a 64-bit register, and its boxed form.
+constexpr u16 unbox16(u64 reg) noexcept {
+    return (reg >> 16) == 0xffff'ffff'ffffu ? static_cast<u16>(reg) : canonical_nan16;
+}
+constexpr u64 box16(u16 value) noexcept {
+    return 0xffff'ffff'ffff'0000u | value;
 }
 
 constexpr bool is_nan(u32 v) noexcept {
@@ -200,6 +209,26 @@ inline u64 widen(u32 v) noexcept {
     return std::bit_cast<u64>(static_cast<double>(value(v)));
 }
 
+/// Whether a value rounded under `rm` (0 to 4) goes away from zero, given
+/// what was discarded: whether it was more than, or exactly, half a unit in
+/// the last place, whether anything was discarded at all, and whether the
+/// kept part is odd.
+constexpr bool rounds_away(unsigned rm, bool negative, bool above_half, bool exactly_half,
+                           bool inexact, bool odd) noexcept {
+    switch (rm) {
+    case rounding::nearest_even:
+        return above_half || (exactly_half && odd);
+    case rounding::down:
+        return negative && inexact;
+    case rounding::up:
+        return !negative && inexact;
+    case rounding::nearest_max_magnitude:
+        return above_half || exactly_half;
+    default: // toward zero
+        return false;
+    }
+}
+
 /// Converts a double to an integer of `width` bits (32 or 64), signed or
 /// unsigned, under rounding mode `rm` (0 to 4). Gives the results RISC-V
 /// specifies for NaNs and out-of-range values, and adds the invalid or inexact
@@ -252,23 +281,8 @@ constexpr u64 to_integer(u64 bits, unsigned rm, bool is_signed, unsigned width,
             above_half = remainder > half;
             exactly_half = remainder == half;
         }
-        bool round_up = false;
-        switch (rm) {
-        case rounding::nearest_even:
-            round_up = above_half || (exactly_half && (magnitude & 1) != 0);
-            break;
-        case rounding::down:
-            round_up = negative && inexact;
-            break;
-        case rounding::up:
-            round_up = !negative && inexact;
-            break;
-        case rounding::nearest_max_magnitude:
-            round_up = above_half || exactly_half;
-            break;
-        default: // toward zero
-            break;
-        }
+        const bool round_up =
+            rounds_away(rm, negative, above_half, exactly_half, inexact, (magnitude & 1) != 0);
         magnitude += round_up ? 1 : 0;
     }
 
@@ -279,6 +293,250 @@ constexpr u64 to_integer(u64 bits, unsigned rm, bool is_signed, unsigned width,
         flags |= flag::inexact;
     }
     return finish(negative ? u64{0} - magnitude : magnitude);
+}
+
+/// A half-precision value widened to double precision, exactly (Zfhmin). A
+/// NaN becomes the canonical NaN, and a signalling one is invalid.
+constexpr u64 widen16(u16 v, u32& flags) noexcept {
+    const u64 sign_bit = u64{v} >> 15 << 63;
+    const unsigned exponent = (v >> 10) & 0x1f;
+    const u64 fraction = v & 0x3ff;
+    if (exponent == 0x1f) {
+        if (fraction == 0) {
+            return sign_bit | 0x7ff0'0000'0000'0000u;
+        }
+        flags |= (fraction & 0x200) == 0 ? flag::invalid : 0;
+        return canonical_nan64;
+    }
+    if (exponent == 0) {
+        if (fraction == 0) {
+            return sign_bit;
+        }
+        // A subnormal is fraction * 2^-24. Its top set bit becomes the
+        // implicit one.
+        const unsigned top = 63 - static_cast<unsigned>(std::countl_zero(fraction));
+        return sign_bit | (u64{top + 1023 - 24} << 52) |
+               ((fraction << (52 - top)) & 0x000f'ffff'ffff'ffffu);
+    }
+    return sign_bit | (u64{exponent + 1023 - 15} << 52) | (fraction << 42);
+}
+
+/// A double narrowed to half precision under rounding mode `rm` (0 to 4),
+/// with the flags IEEE 754 specifies. Tininess is detected after rounding,
+/// as RISC-V requires. Done in integer arithmetic: hosts have no half type.
+constexpr u16 narrow16(u64 bits, unsigned rm, u32& flags) noexcept {
+    const bool negative = sign(bits);
+    const u16 sign_bit = negative ? u16{0x8000} : u16{0};
+    if (is_nan(bits)) {
+        flags |= is_signalling(bits) ? flag::invalid : 0;
+        return canonical_nan16;
+    }
+    if (is_infinite(bits)) {
+        return sign_bit | 0x7c00;
+    }
+    if (is_zero(bits)) {
+        return sign_bit;
+    }
+    // Normalise to significand * 2^(exponent - 52), with bit 52 set.
+    u64 significand = bits & 0x000f'ffff'ffff'ffffu;
+    int exponent = static_cast<int>((bits >> 52) & 0x7ff) - 1023;
+    if (exponent == -1023) {
+        const int shift = std::countl_zero(significand) - 11;
+        significand <<= shift;
+        exponent = -1022 - shift;
+    } else {
+        significand |= u64{1} << 52;
+    }
+
+    // Keeps the bits above `shift`, rounded, and reports whether any were lost.
+    const auto rounded = [&](unsigned shift, bool& inexact) -> u64 {
+        if (shift > 63) {
+            inexact = true;
+            return rounds_away(rm, negative, false, false, true, false) ? 1 : 0;
+        }
+        const u64 kept = significand >> shift;
+        const u64 lost = significand & ((u64{1} << shift) - 1);
+        const u64 half = u64{1} << (shift - 1);
+        inexact = lost != 0;
+        return kept +
+               (rounds_away(rm, negative, lost > half, lost == half, inexact, (kept & 1) != 0) ? 1
+                                                                                               : 0);
+    };
+
+    constexpr int min_exponent = -14;
+    constexpr int max_exponent = 15;
+    constexpr unsigned normal_shift = 42; // keeps the implicit bit and ten more
+    bool inexact = false;
+    if (exponent < min_exponent) {
+        const unsigned shift = normal_shift + static_cast<unsigned>(min_exponent - exponent);
+        const u64 result = rounded(shift, inexact);
+        // It is tiny unless rounding with an unbounded exponent would have
+        // reached the smallest normal number.
+        bool unused = false;
+        const bool reaches_normal =
+            exponent == min_exponent - 1 && rounded(normal_shift, unused) == 0x800;
+        flags |= inexact ? flag::inexact : 0;
+        flags |= inexact && !reaches_normal ? flag::underflow : 0;
+        return sign_bit | static_cast<u16>(result); // 0x400 is the smallest normal
+    }
+    u64 result = rounded(normal_shift, inexact);
+    if (result == 0x800) {
+        result = 0x400;
+        ++exponent;
+    }
+    if (exponent > max_exponent) {
+        flags |= flag::overflow | flag::inexact;
+        // Overflow gives infinity, or the largest finite number when the
+        // rounding mode points away from that infinity.
+        const bool to_infinity =
+            rm == rounding::nearest_even || rm == rounding::nearest_max_magnitude ||
+            (rm == rounding::up && !negative) || (rm == rounding::down && negative);
+        return sign_bit | (to_infinity ? u16{0x7c00} : u16{0x7bff});
+    }
+    flags |= inexact ? flag::inexact : 0;
+    return sign_bit |
+           static_cast<u16>((static_cast<unsigned>(exponent + 15) << 10) | (result & 0x3ff));
+}
+
+/// fround and froundnx (Zfa): rounds to an integer in the same format under
+/// rounding mode `rm` (0 to 4). `report_inexact` adds the inexact flag when
+/// the value changes.
+template <typename Bits>
+constexpr Bits round_to_integer(Bits v, unsigned rm, bool report_inexact, u32& flags) noexcept {
+    constexpr int fraction_bits = sizeof(Bits) == 8 ? 52 : 23;
+    constexpr int bias = sizeof(Bits) == 8 ? 1023 : 127;
+    constexpr Bits one = static_cast<Bits>(Bits{bias} << fraction_bits);
+    if (is_nan(v)) {
+        flags |= is_signalling(v) ? flag::invalid : 0;
+        return canonical_nan(v);
+    }
+    const bool negative = sign(v);
+    const Bits sign_bit = v & negate(Bits{0});
+    const Bits magnitude = v & static_cast<Bits>(~negate(Bits{0}));
+    const int exponent = static_cast<int>(magnitude >> fraction_bits) - bias;
+    if (exponent >= fraction_bits || magnitude == 0) {
+        return v; // an integer already, or an infinity
+    }
+    Bits result = 0;
+    if (exponent < 0) {
+        // Less than one in magnitude: the result is zero or one.
+        const bool is_half = magnitude == static_cast<Bits>(Bits{bias - 1} << fraction_bits);
+        const bool up = rounds_away(rm, negative, exponent == -1 && !is_half, is_half, true, false);
+        result = up ? one : Bits{0};
+    } else {
+        const Bits unit = static_cast<Bits>(Bits{1} << (fraction_bits - exponent));
+        const Bits lost = magnitude & static_cast<Bits>(unit - 1);
+        if (lost == 0) {
+            return v;
+        }
+        const Bits kept = magnitude & static_cast<Bits>(~(unit - 1));
+        const Bits half = unit >> 1;
+        // With exponent 0 the units bit is the implicit one: the kept part
+        // is 1, which is odd, as is the bias whose low bit `unit` then tests.
+        const bool up =
+            rounds_away(rm, negative, lost > half, lost == half, true, (kept & unit) != 0);
+        result = static_cast<Bits>(kept + (up ? unit : Bits{0}));
+    }
+    flags |= report_inexact ? flag::inexact : 0;
+    return sign_bit | result;
+}
+
+/// fcvtmod.w.d (Zfa): the double truncated to an integer and reduced modulo
+/// 2^32, sign-extended. NaNs and infinities give zero. Invalid if the
+/// truncated value does not fit in 32 signed bits, inexact if it fits and
+/// was not an integer.
+constexpr u64 to_integer_modular(u64 bits, u32& flags) noexcept {
+    if (is_nan(bits) || is_infinite(bits)) {
+        flags |= flag::invalid;
+        return 0;
+    }
+    if (is_zero(bits)) {
+        return 0;
+    }
+    const bool negative = sign(bits);
+    const int exponent = static_cast<int>((bits >> 52) & 0x7ff) - 1023;
+    if (exponent < 0) {
+        flags |= flag::inexact; // includes the subnormals
+        return 0;
+    }
+    const u64 significand = (bits & 0x000f'ffff'ffff'ffffu) | (u64{1} << 52);
+    u64 magnitude = 0;
+    bool inexact = false;
+    if (exponent <= 52) {
+        const unsigned shift = static_cast<unsigned>(52 - exponent);
+        magnitude = significand >> shift;
+        inexact = (significand & ((u64{1} << shift) - 1)) != 0;
+    } else if (exponent - 52 < 64) {
+        magnitude = significand << (exponent - 52);
+    }
+    const bool fits = exponent < 31 || (negative && exponent == 31 && magnitude == 0x8000'0000u);
+    if (!fits) {
+        flags |= flag::invalid;
+    } else if (inexact) {
+        flags |= flag::inexact;
+    }
+    return sext32(negative ? u64{0} - magnitude : magnitude);
+}
+
+/// fminm and fmaxm (Zfa): as fmin and fmax, except that a NaN operand makes
+/// the result the canonical NaN.
+template <typename Bits>
+constexpr Bits min_max_nan(Bits a, Bits b, bool want_max, u32& flags) noexcept {
+    const Bits result = min_max(a, b, want_max, flags);
+    return is_nan(a) || is_nan(b) ? canonical_nan(a) : result;
+}
+
+/// fleq and fltq (Zfa): as fle and flt, except that only a signalling NaN is
+/// invalid.
+template <typename Bits>
+inline bool compare_quiet(Bits a, Bits b, unsigned kind, u32& flags) noexcept {
+    if (is_nan(a) || is_nan(b)) {
+        flags |= is_signalling(a) || is_signalling(b) ? flag::invalid : 0;
+        return false;
+    }
+    u32 none = 0;
+    return compare(a, b, kind, none);
+}
+
+/// The constant fli loads for index 0 to 31 (Zfa), as a double. Index 1 is
+/// the smallest normal number of the destination format, which the caller
+/// supplies instead.
+constexpr u64 load_immediate(u32 index) noexcept {
+    constexpr u64 table[32] = {
+        0xbff0'0000'0000'0000u, // -1.0
+        0,                      // the smallest normal number
+        0x3ef0'0000'0000'0000u, // 2^-16
+        0x3f00'0000'0000'0000u, // 2^-15
+        0x3f70'0000'0000'0000u, // 2^-8
+        0x3f80'0000'0000'0000u, // 2^-7
+        0x3fb0'0000'0000'0000u, // 0.0625
+        0x3fc0'0000'0000'0000u, // 0.125
+        0x3fd0'0000'0000'0000u, // 0.25
+        0x3fd4'0000'0000'0000u, // 0.3125
+        0x3fd8'0000'0000'0000u, // 0.375
+        0x3fdc'0000'0000'0000u, // 0.4375
+        0x3fe0'0000'0000'0000u, // 0.5
+        0x3fe4'0000'0000'0000u, // 0.625
+        0x3fe8'0000'0000'0000u, // 0.75
+        0x3fec'0000'0000'0000u, // 0.875
+        0x3ff0'0000'0000'0000u, // 1.0
+        0x3ff4'0000'0000'0000u, // 1.25
+        0x3ff8'0000'0000'0000u, // 1.5
+        0x3ffc'0000'0000'0000u, // 1.75
+        0x4000'0000'0000'0000u, // 2.0
+        0x4004'0000'0000'0000u, // 2.5
+        0x4008'0000'0000'0000u, // 3.0
+        0x4010'0000'0000'0000u, // 4.0
+        0x4020'0000'0000'0000u, // 8.0
+        0x4030'0000'0000'0000u, // 16.0
+        0x4060'0000'0000'0000u, // 128.0
+        0x4070'0000'0000'0000u, // 256.0
+        0x40e0'0000'0000'0000u, // 2^15
+        0x40f0'0000'0000'0000u, // 2^16
+        0x7ff0'0000'0000'0000u, // infinity
+        canonical_nan64,
+    };
+    return table[index & 31];
 }
 
 /// The host rounding mode that stands in for a RISC-V one. Round-to-nearest

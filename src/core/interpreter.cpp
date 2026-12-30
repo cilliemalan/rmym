@@ -11,6 +11,7 @@
 #include <limits>
 #include <type_traits>
 
+#include "core/crypto.hpp"
 #include "core/encoding.hpp"
 #include "core/fp.hpp"
 #include "core/host/atomic.hpp"
@@ -231,7 +232,7 @@ template <typename T>
 inline bool Hart::load_fast(u64 address, T& value) const noexcept {
     const u64 page_number = address >> platform::page_shift;
     const u64 offset = address & (platform::page_size - 1);
-    const TlbEntry& entry = tlb[page_number % tlb_entries];
+    const TlbEntry& entry = data_tlb_[page_number % tlb_entries];
     if (entry.read_tag != page_number || offset > platform::page_size - sizeof(T)) {
         return false;
     }
@@ -243,7 +244,7 @@ template <typename T>
 inline bool Hart::store_fast(u64 address, T value) const noexcept {
     const u64 page_number = address >> platform::page_shift;
     const u64 offset = address & (platform::page_size - 1);
-    const TlbEntry& entry = tlb[page_number % tlb_entries];
+    const TlbEntry& entry = data_tlb_[page_number % tlb_entries];
     if (entry.write_tag != page_number || offset > platform::page_size - sizeof(T)) {
         return false;
     }
@@ -256,7 +257,7 @@ inline bool Hart::store_fast(u64 address, T value) const noexcept {
 inline bool Hart::fetch_fast(u64 address, u32& instruction) const noexcept {
     const u64 page_number = address >> platform::page_shift;
     const u64 offset = address & (platform::page_size - 1);
-    const TlbEntry& entry = tlb[page_number % tlb_entries];
+    const TlbEntry& entry = fetch_tlb_[page_number % tlb_entries];
     if (entry.execute_tag != page_number || offset > platform::page_size - sizeof(u32)) {
         return false;
     }
@@ -485,6 +486,45 @@ void Hart::run() {
                     case 0x1a: // binvi
                         x[rd] = a ^ (u64{1} << shamt);
                         break;
+                    case 0x04: // Zknh
+                        switch (insn >> 20) {
+                        case 0x100:
+                            x[rd] = crypto::sha256sum0(a);
+                            break;
+                        case 0x101:
+                            x[rd] = crypto::sha256sum1(a);
+                            break;
+                        case 0x102:
+                            x[rd] = crypto::sha256sig0(a);
+                            break;
+                        case 0x103:
+                            x[rd] = crypto::sha256sig1(a);
+                            break;
+                        case 0x104:
+                            x[rd] = crypto::sha512sum0(a);
+                            break;
+                        case 0x105:
+                            x[rd] = crypto::sha512sum1(a);
+                            break;
+                        case 0x106:
+                            x[rd] = crypto::sha512sig0(a);
+                            break;
+                        case 0x107:
+                            x[rd] = crypto::sha512sig1(a);
+                            break;
+                        default:
+                            goto illegal;
+                        }
+                        break;
+                    case 0x0c:                       // Zknd, Zkne
+                        if ((insn >> 20) == 0x300) { // aes64im
+                            x[rd] = crypto::aes64im(a);
+                        } else if ((insn >> 24) == 0x31 && (shamt & 15) <= 10) { // aes64ks1i
+                            x[rd] = crypto::aes64ks1i(a, shamt & 15);
+                        } else {
+                            goto illegal;
+                        }
+                        break;
                     case 0x18:
                         switch (insn >> 20) {
                         case 0x600: // clz
@@ -530,11 +570,14 @@ void Hart::run() {
                         }
                         x[rd] = or_combine_bytes(a);
                         break;
-                    case 0x1a: // rev8
-                        if ((insn >> 20) != 0x6b8) {
+                    case 0x1a:
+                        if ((insn >> 20) == 0x6b8) { // rev8
+                            x[rd] = reverse_bytes(a);
+                        } else if ((insn >> 20) == 0x687) { // brev8
+                            x[rd] = crypto::reverse_bits_in_bytes(a);
+                        } else {
                             goto illegal;
                         }
-                        x[rd] = reverse_bytes(a);
                         break;
                     default:
                         goto illegal;
@@ -692,6 +735,43 @@ void Hart::run() {
                 case 0x02b:
                     x[rd] = clmulh(a, b);
                     break;
+                // Zbkb
+                case 0x024: // pack
+                    x[rd] = (b << 32) | low32(a);
+                    break;
+                case 0x027: // packh
+                    x[rd] = ((b & 0xff) << 8) | (a & 0xff);
+                    break;
+                // Zbkx
+                case 0x0a2:
+                    x[rd] = crypto::permute(a, b, 4);
+                    break;
+                case 0x0a4:
+                    x[rd] = crypto::permute(a, b, 8);
+                    break;
+                // Zicond
+                case 0x03d: // czero.eqz
+                    x[rd] = b == 0 ? 0 : a;
+                    break;
+                case 0x03f: // czero.nez
+                    x[rd] = b != 0 ? 0 : a;
+                    break;
+                // Zknd, Zkne
+                case 0x0c8:
+                    x[rd] = crypto::aes64es(a, b);
+                    break;
+                case 0x0d8:
+                    x[rd] = crypto::aes64esm(a, b);
+                    break;
+                case 0x0e8:
+                    x[rd] = crypto::aes64ds(a, b);
+                    break;
+                case 0x0f8:
+                    x[rd] = crypto::aes64dsm(a, b);
+                    break;
+                case 0x1f8:
+                    x[rd] = crypto::aes64ks2(a, b);
+                    break;
                 // Zbs
                 case 0x0a1:
                     x[rd] = a | (u64{1} << shamt);
@@ -761,11 +841,8 @@ void Hart::run() {
                     x[rd] = (static_cast<u64>(low32(a)) << 3) + b;
                     break;
                 // Zbb
-                case 0x024: // zext.h
-                    if (rs2 != 0) {
-                        goto illegal;
-                    }
-                    x[rd] = a & 0xffff;
+                case 0x024: // packw, of which zext.h is the case rs2 = x0
+                    x[rd] = sext32(((b & 0xffff) << 16) | (a & 0xffff));
                     break;
                 case 0x181:
                     x[rd] = sext32(std::rotl(low32(a), static_cast<int>(shamt)));
@@ -780,48 +857,72 @@ void Hart::run() {
             }
 
             case opcode::misc_mem:
-                // fence and fence.i. One hart needs no ordering, and code is
-                // never cached across a write (IMP-INV-002).
-                if (funct3 > 1) {
+                // fence (and pause) and fence.i do nothing: one hart needs no
+                // ordering, and code is never cached across a write
+                // (IMP-INV-002).
+                if (funct3 == 2 && rd == 0) {
+                    // Zicbom and Zicboz. There is no cache: the management
+                    // instructions only check that they are allowed.
+                    switch (insn >> 20) {
+                    case 0: // cbo.inval
+                        if (!envcfg_allows(envcfg::cbie)) {
+                            goto illegal;
+                        }
+                        if (!probe_block(x[rs1])) {
+                            goto fault;
+                        }
+                        break;
+                    case 1: // cbo.clean
+                    case 2: // cbo.flush
+                        if (!envcfg_allows(envcfg::cbcfe)) {
+                            goto illegal;
+                        }
+                        if (!probe_block(x[rs1])) {
+                            goto fault;
+                        }
+                        break;
+                    case 4: // cbo.zero
+                        if (!envcfg_allows(envcfg::cbze)) {
+                            goto illegal;
+                        }
+                        if (!zero_block(x[rs1])) {
+                            goto fault;
+                        }
+                        break;
+                    default:
+                        goto illegal;
+                    }
+                } else if (funct3 > 1) {
                     goto illegal;
                 }
                 break;
 
             case opcode::system: {
                 if (funct3 == 0) {
-                    switch (insn) {
-                    case 0x0000'0073: // ecall
-                        trap_cause = cause::machine_ecall;
+                    if (insn == 0x0000'0073) { // ecall
+                        trap_cause = cause::user_ecall + privilege;
                         trap_value = 0;
                         goto trap;
-                    case 0x0010'0073: // ebreak (BEH-ARCH-006)
+                    }
+                    if (insn == 0x0010'0073) { // ebreak (BEH-ARCH-006)
                         trap_cause = cause::breakpoint;
                         trap_value = at;
                         goto trap;
-                    case 0x3020'0073: { // mret
-                        u64 status = mstatus;
-                        landing_pad_expected =
-                            landing_pads_enabled() && (status & mstatus::mpelp) != 0;
-                        status = (status & mstatus::mpie) != 0 ? status | mstatus::mie
-                                                               : status & ~mstatus::mie;
-                        status |= mstatus::mpie;
-                        status &= ~mstatus::mpelp;
-                        mstatus = status;
-                        next = mepc;
-                        end_burst();
-                        break;
                     }
-                    case 0x1050'0073: // wfi
-                        waiting = true;
-                        end_burst();
-                        break;
-                    default:
+                    if (!execute_system(insn, next)) {
                         goto illegal;
                     }
                     break;
                 }
                 if (funct3 == 4) {
-                    goto illegal;
+                    // Zimop: mop.r.n and mop.rr.n write zero to rd.
+                    const bool is_mop = (insn & 0xb3c0'0000u) == 0x81c0'0000u ||
+                                        (insn & 0xb200'0000u) == 0x8200'0000u;
+                    if (!is_mop) {
+                        goto illegal;
+                    }
+                    x[rd] = 0;
+                    break;
                 }
                 // Zicsr. The operand is rs1, or the rs1 field itself.
                 const u32 address = insn >> 20;
@@ -829,13 +930,19 @@ void Hart::run() {
                 const u32 operation = funct3 & 3;
                 const bool writes = operation == 1 || rs1 != 0;
                 u64 old = 0;
-                if (!csr_read(address, old)) {
+                if (!csr_permitted(address) || !csr_read(address, old)) {
                     goto illegal;
                 }
                 if (writes) {
+                    // Setting or clearing bits of mip works on the bit
+                    // software wrote for the supervisor external interrupt,
+                    // not on the level of the line that is ORed into it.
+                    const u64 base = address == csr::mip
+                                         ? (old & ~interrupt::sei) | (mip & interrupt::sei)
+                                         : old;
                     const u64 updated = operation == 1   ? operand
-                                        : operation == 2 ? old | operand
-                                                         : old & ~operand;
+                                        : operation == 2 ? base | operand
+                                                         : base & ~operand;
                     if (!csr_write(address, updated, true)) {
                         goto illegal;
                     }
@@ -863,29 +970,33 @@ void Hart::run() {
                     trap_value = address;
                     goto trap;
                 }
-                // Atomics work on RAM only; devices do not support them.
-                u8* const memory = bus_.ram(address, size);
+                // Atomics work on RAM only; devices do not support them. A
+                // store-conditional needs write access whether or not it
+                // goes on to store.
+                u64 physical = 0;
+                u8* const memory = ram_for(
+                    address, size, is_load_reserved ? Access::read : Access::write, physical);
                 if (memory == nullptr) {
-                    trap_cause = is_load_reserved ? cause::load_access : cause::store_access;
-                    trap_value = address;
-                    goto trap;
+                    goto fault;
                 }
                 auto* const word = reinterpret_cast<u32*>(memory);
                 auto* const doubleword = reinterpret_cast<u64*>(memory);
+                u64 stored_value = 0;
+                bool stored = !is_load_reserved;
 
                 if (is_load_reserved) {
                     const u64 value =
                         size == 4 ? host::atomic_load(word) : host::atomic_load(doubleword);
                     reservation_valid = true;
                     reservation_size = size;
-                    reservation_address = address;
+                    reservation_address = physical;
                     reservation_value = value;
                     x[rd] = size == 4 ? sext32(value) : value;
                 } else if (is_store_conditional) {
                     // A compare-and-swap against the value the load-reserved
                     // read (ADR-0004).
-                    bool stored = reservation_valid && reservation_address == address &&
-                                  reservation_size == size;
+                    stored = reservation_valid && reservation_address == physical &&
+                             reservation_size == size;
                     if (stored && size == 4) {
                         u32 expected = low32(reservation_value);
                         stored = host::compare_exchange(word, expected, low32(source));
@@ -894,19 +1005,27 @@ void Hart::run() {
                         stored = host::compare_exchange(doubleword, expected, source);
                     }
                     reservation_valid = false;
+                    stored_value = size == 4 ? low32(source) : source;
                     x[rd] = stored ? 0 : 1;
                 } else if (size == 4) {
                     u32 old = host::atomic_load(word);
-                    while (!host::compare_exchange(
-                        word, old, amo_result<u32>(operation, old, low32(source)))) {
+                    u32 updated = amo_result<u32>(operation, old, low32(source));
+                    while (!host::compare_exchange(word, old, updated)) {
+                        updated = amo_result<u32>(operation, old, low32(source));
                     }
+                    stored_value = updated;
                     x[rd] = sext32(old);
                 } else {
                     u64 old = host::atomic_load(doubleword);
-                    while (!host::compare_exchange(doubleword, old,
-                                                   amo_result<u64>(operation, old, source))) {
+                    u64 updated = amo_result<u64>(operation, old, source);
+                    while (!host::compare_exchange(doubleword, old, updated)) {
+                        updated = amo_result<u64>(operation, old, source);
                     }
+                    stored_value = updated;
                     x[rd] = old;
+                }
+                if (stored && store_logging_) [[unlikely]] {
+                    logged_stores_.push_back(LoggedStore{address, stored_value, size});
                 }
                 break;
             }
@@ -916,7 +1035,11 @@ void Hart::run() {
                     goto illegal;
                 }
                 const u64 address = x[rs1] + imm_i(insn);
-                if (funct3 == 2) {
+                if (funct3 == 1) { // flh
+                    u16 value = 0;
+                    MYM_LOAD(u16, address, value);
+                    f[rd] = fp::box16(value);
+                } else if (funct3 == 2) {
                     u32 value = 0;
                     MYM_LOAD(u32, address, value);
                     f[rd] = fp::box(value);
@@ -934,7 +1057,9 @@ void Hart::run() {
                     goto illegal;
                 }
                 const u64 address = x[rs1] + imm_s(insn);
-                if (funct3 == 2) {
+                if (funct3 == 1) { // fsh
+                    MYM_STORE(u16, address, f[rs2]);
+                } else if (funct3 == 2) {
                     MYM_STORE(u32, address, f[rs2]);
                 } else if (funct3 == 3) {
                     MYM_STORE(u64, address, f[rs2]);
@@ -986,6 +1111,74 @@ void Hart::run() {
 #undef MYM_LOAD
 #undef MYM_STORE
 
+/// Executes a privileged instruction of the SYSTEM opcode other than ecall
+/// and ebreak. Returns false if it is illegal, which includes not being
+/// allowed in the current privilege mode.
+bool Hart::execute_system(u32 insn, u64& next) {
+    const bool below_machine = privilege != privilege::machine;
+    const bool in_supervisor = privilege == privilege::supervisor;
+    switch (insn) {
+    case 0x3020'0073: { // mret
+        if (below_machine) {
+            return false;
+        }
+        u64 status = mstatus;
+        const u32 previous = static_cast<u32>((status & mstatus::mpp) >> mstatus::mpp_shift);
+        const bool expected = (status & mstatus::mpelp) != 0;
+        status = (status & mstatus::mpie) != 0 ? status | mstatus::mie : status & ~mstatus::mie;
+        status |= mstatus::mpie;
+        status &= ~(mstatus::mpp | mstatus::mpelp);
+        if (previous != privilege::machine) {
+            status &= ~mstatus::mprv;
+        }
+        mstatus = status;
+        set_privilege(previous);
+        landing_pad_expected = expected && landing_pads_enabled();
+        next = mepc;
+        end_burst();
+        return true;
+    }
+    case 0x1020'0073: { // sret
+        if (privilege == privilege::user || (in_supervisor && (mstatus & mstatus::tsr) != 0)) {
+            return false;
+        }
+        u64 status = mstatus;
+        const u32 previous = (status & mstatus::spp) != 0 ? privilege::supervisor : privilege::user;
+        const bool expected = (status & mstatus::spelp) != 0;
+        status = (status & mstatus::spie) != 0 ? status | mstatus::sie : status & ~mstatus::sie;
+        status |= mstatus::spie;
+        status &= ~(mstatus::spp | mstatus::spelp | mstatus::mprv);
+        mstatus = status;
+        set_privilege(previous);
+        landing_pad_expected = expected && landing_pads_enabled();
+        next = sepc;
+        end_burst();
+        return true;
+    }
+    case 0x1050'0073: // wfi
+        if (privilege == privilege::user || (in_supervisor && (mstatus & mstatus::tw) != 0)) {
+            return false;
+        }
+        waiting = true;
+        end_burst();
+        return true;
+    case 0x00d0'0073: // wrs.nto (Zawrs): a wait that is allowed to end at once
+        return !(below_machine && (mstatus & mstatus::tw) != 0);
+    case 0x01d0'0073: // wrs.sto
+        return true;
+    default:
+        break;
+    }
+    if ((insn & 0xfe00'7fffu) == 0x1200'0073u) { // sfence.vma
+        if (privilege == privilege::user || (in_supervisor && (mstatus & mstatus::tvm) != 0)) {
+            return false;
+        }
+        flush_tlb();
+        return true;
+    }
+    return false;
+}
+
 /// Executes a fused multiply-add. Returns false if the instruction is illegal.
 bool Hart::execute_fp_fused(u32 insn) {
     const u32 format = (insn >> 25) & 3;
@@ -1017,9 +1210,13 @@ bool Hart::execute_fp(u32 insn) {
     const u32 rm = funct3_of(insn);
     const u32 funct7 = insn >> 25;
     const bool is_double = (funct7 & 1) != 0;
-    if (!fp_enabled() || (funct7 & 2) != 0) {
+    if (!fp_enabled() || (funct7 & 3) == 3) {
         return false;
     }
+    if ((funct7 & 3) == 2) {
+        return execute_fp_half(insn);
+    }
+    const unsigned effective_rm = rm == fp::rounding::dynamic ? frm : rm;
     const u64 a = f[rs1];
     const u64 b = f[rs2];
     u32 flags = 0;
@@ -1055,41 +1252,72 @@ bool Hart::execute_fp(u32 insn) {
                           : fp::box(inject_sign<u32>(rm, fp::unbox(a), fp::unbox(b)));
         break;
 
-    case 0x05: // fmin, fmax
-        if (rm > 1) {
+    case 0x05: // fmin, fmax, and fminm, fmaxm (Zfa)
+        if (rm > 3) {
             return false;
         }
-        f[rd] = is_double ? fp::min_max<u64>(a, b, rm == 1, flags)
-                          : fp::box(fp::min_max<u32>(fp::unbox(a), fp::unbox(b), rm == 1, flags));
+        if (rm < 2) {
+            f[rd] = is_double
+                        ? fp::min_max<u64>(a, b, rm == 1, flags)
+                        : fp::box(fp::min_max<u32>(fp::unbox(a), fp::unbox(b), rm == 1, flags));
+        } else {
+            f[rd] = is_double
+                        ? fp::min_max_nan<u64>(a, b, rm == 3, flags)
+                        : fp::box(fp::min_max_nan<u32>(fp::unbox(a), fp::unbox(b), rm == 3, flags));
+        }
         break;
 
-    case 0x08: // fcvt.s.d, fcvt.d.s
-        if (rs2 != (is_double ? 0u : 1u) || !begin_rounding(rm)) {
-            return false;
+    case 0x08:
+        if (rs2 == 4 || rs2 == 5) { // fround, froundnx (Zfa)
+            if (effective_rm > fp::rounding::nearest_max_magnitude) {
+                return false;
+            }
+            f[rd] = is_double ? fp::round_to_integer<u64>(a, effective_rm, rs2 == 5, flags)
+                              : fp::box(fp::round_to_integer<u32>(fp::unbox(a), effective_rm,
+                                                                  rs2 == 5, flags));
+        } else if (rs2 == 2) { // fcvt.s.h, fcvt.d.h (Zfhmin): exact
+            if (effective_rm > fp::rounding::nearest_max_magnitude) {
+                return false;
+            }
+            const u64 wide = fp::widen16(fp::unbox16(a), flags);
+            f[rd] = is_double ? wide : fp::box(fp::result(static_cast<float>(fp::value(wide))));
+        } else { // fcvt.s.d, fcvt.d.s
+            if (rs2 != (is_double ? 0u : 1u) || !begin_rounding(rm)) {
+                return false;
+            }
+            f[rd] = is_double ? fp::result(static_cast<double>(fp::value(fp::unbox(a))))
+                              : fp::box(fp::result(static_cast<float>(fp::value(a))));
+            end_rounding();
         }
-        f[rd] = is_double ? fp::result(static_cast<double>(fp::value(fp::unbox(a))))
-                          : fp::box(fp::result(static_cast<float>(fp::value(a))));
-        end_rounding();
         break;
 
-    case 0x14: // fle, flt, feq
-        if (rm > 2) {
+    case 0x14: { // fle, flt, feq, and fleq, fltq (Zfa)
+        if (rm == 3 || rm > 5) {
             return false;
         }
-        x[rd] = (is_double ? fp::compare<u64>(a, b, rm, flags)
-                           : fp::compare<u32>(fp::unbox(a), fp::unbox(b), rm, flags))
-                    ? 1
-                    : 0;
+        const bool holds =
+            rm < 3
+                ? (is_double ? fp::compare<u64>(a, b, rm, flags)
+                             : fp::compare<u32>(fp::unbox(a), fp::unbox(b), rm, flags))
+                : (is_double ? fp::compare_quiet<u64>(a, b, rm - 4, flags)
+                             : fp::compare_quiet<u32>(fp::unbox(a), fp::unbox(b), rm - 4, flags));
+        x[rd] = holds ? 1 : 0;
         wrote_fp_register = false;
         break;
+    }
 
     case 0x18: { // fcvt.w, fcvt.wu, fcvt.l, fcvt.lu from floating point
-        const unsigned effective = rm == fp::rounding::dynamic ? frm : rm;
-        if (rs2 > 3 || effective > fp::rounding::nearest_max_magnitude) {
+        if (rs2 == 8 && is_double && rm == fp::rounding::toward_zero) { // fcvtmod.w.d (Zfa)
+            x[rd] = fp::to_integer_modular(a, flags);
+            wrote_fp_register = false;
+            break;
+        }
+        if (rs2 > 3 || effective_rm > fp::rounding::nearest_max_magnitude) {
             return false;
         }
         const u64 source = is_double ? a : fp::widen(fp::unbox(a));
-        x[rd] = fp::to_integer(source, effective, (rs2 & 1) == 0, (rs2 & 2) != 0 ? 64 : 32, flags);
+        x[rd] =
+            fp::to_integer(source, effective_rm, (rs2 & 1) == 0, (rs2 & 2) != 0 ? 64 : 32, flags);
         wrote_fp_register = false;
         break;
     }
@@ -1128,11 +1356,19 @@ bool Hart::execute_fp(u32 insn) {
         wrote_fp_register = false;
         break;
 
-    case 0x1e: // fmv.w.x, fmv.d.x
-        if (rs2 != 0 || rm != 0) {
+    case 0x1e: // fmv.w.x, fmv.d.x, and fli (Zfa)
+        if (rs2 > 1 || rm != 0) {
             return false;
         }
-        f[rd] = is_double ? x[rs1] : fp::box(low32(x[rs1]));
+        if (rs2 == 0) {
+            f[rd] = is_double ? x[rs1] : fp::box(low32(x[rs1]));
+        } else if (rs1 == 1) { // the smallest normal number of the format
+            f[rd] = is_double ? 0x0010'0000'0000'0000u : fp::box(0x0080'0000u);
+        } else {
+            const u64 constant = fp::load_immediate(rs1);
+            f[rd] =
+                is_double ? constant : fp::box(fp::result(static_cast<float>(fp::value(constant))));
+        }
         break;
 
     default:
@@ -1143,6 +1379,52 @@ bool Hart::execute_fp(u32 insn) {
     if (wrote_fp_register || flags != 0) {
         set_fp_dirty();
     }
+    return true;
+}
+
+/// Executes an OP-FP instruction of the half-precision format, of which
+/// Zfhmin has the conversions and the moves. Returns false if it is illegal.
+bool Hart::execute_fp_half(u32 insn) {
+    const u32 rd = rd_of(insn);
+    const u32 rs1 = rs1_of(insn);
+    const u32 rs2 = rs2_of(insn);
+    const u32 rm = funct3_of(insn);
+    const unsigned effective_rm = rm == fp::rounding::dynamic ? frm : rm;
+    u32 flags = 0;
+
+    switch (insn >> 27) {
+    case 0x08: { // fcvt.h.s, fcvt.h.d
+        if (rs2 > 1 || effective_rm > fp::rounding::nearest_max_magnitude) {
+            return false;
+        }
+        const u32 single = fp::unbox(f[rs1]);
+        u64 source = f[rs1];
+        if (rs2 == 0) {
+            // Widening loses whether a NaN was signalling, so say so first.
+            flags |= fp::is_signalling(single) ? fp::flag::invalid : 0;
+            source = fp::widen(single);
+        }
+        f[rd] = fp::box16(fp::narrow16(source, effective_rm, flags));
+        break;
+    }
+    case 0x1c: // fmv.x.h
+        if (rs2 != 0 || rm != 0) {
+            return false;
+        }
+        x[rd] = sext(f[rs1], 16);
+        fflags |= flags;
+        return true;
+    case 0x1e: // fmv.h.x
+        if (rs2 != 0 || rm != 0) {
+            return false;
+        }
+        f[rd] = fp::box16(static_cast<u16>(x[rs1]));
+        break;
+    default:
+        return false;
+    }
+    fflags |= flags;
+    set_fp_dirty();
     return true;
 }
 

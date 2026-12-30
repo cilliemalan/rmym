@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""The Linux boot test (VER-SYS-002): boots stock OpenSBI and a stock Linux
+kernel on mym to a shell from an initramfs (BEH-BOOT-005), runs a fixed script
+at the prompt, and powers the machine off, which must make `mym run` exit with
+status 0. build_linux.py builds the two guest files.
+
+    boot_test.py <path to mym> <fw_jump.elf> <Image>
+
+The guest's console is mym's standard input and output. On failure the whole
+console is printed.
+"""
+
+import argparse
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+
+# Where build_linux.py tells OpenSBI the kernel is, and what its /init prints.
+KERNEL_ADDR = 0x8020_0000
+INIT_MARKER = "mym-linux: init"
+PROMPT = "mym# "
+
+# Typed first. `r` runs a command between two marker lines, the second with the
+# command's exit status. The shell echoes what is typed, so the markers are
+# spelled here in a way whose echo is not itself a marker.
+MARK = "@@"
+SETUP = f'S={MARK}; r() {{ echo ${{S}}B; eval "$1"; echo ${{S}}E$?; }}'
+RESULT = re.compile(rf"{MARK}B\r?\n(.*?){MARK}E(\d+)\r?\n", re.DOTALL)
+
+PANIC = re.compile(r"Kernel panic|sbi_trap_error|Oops \[#")
+
+
+def contains(*words):
+    return lambda output: all(word in output for word in words)
+
+
+def equals(expected):
+    return lambda output: output.strip() == expected
+
+
+def counted(pattern):
+    """A /proc/interrupts line matching the pattern, with a count above zero."""
+    def check(output):
+        match = re.search(pattern, output, re.MULTILINE)
+        return match is not None and int(match[1]) > 0
+    return check
+
+
+# The fixed script: (what is typed, a check of what it prints). Each command
+# must also exit with status 0. Nothing here sleeps: on an interpreter a second
+# of guest time is a billion instructions.
+SCRIPT = [
+    # The kernel runs, as the architecture the machine claims to be.
+    ("r 'uname -m'", equals("riscv64")),
+    # It booted through OpenSBI, and found mym's extensions in the device tree.
+    ("r 'dmesg | grep -c \"SBI specification\"'", equals("1")),
+    ("r 'grep isa /proc/cpuinfo'", contains("rv64imafdc", "_zba", "_zbb", "_sstc")),
+    # The shell computes, forks and pipes.
+    ("r 'echo $((6*7+0x10)) $((1<<40))'", equals("58 1099511627776")),
+    ("r 'seq 1 1000 | wc -l'", equals("1000")),
+    ("r 'echo mym | sha256sum'",
+     contains("be54659739a92f06c3fdfbefc1e89a7ca9375526e2bbd83ea91bd42c3b33c359")),
+    # Floating point in user space.
+    ("r \"awk 'BEGIN { print sqrt(2) * 1.5 }'\"", equals("2.12132")),
+    # A file system in memory holds what is written to it.
+    ("r 'grep -c \"^tmpfs /tmp tmpfs\" /proc/mounts'", equals("1")),
+    ("r 'echo kept >/tmp/f && cat /tmp/f && rm /tmp/f'", equals("kept")),
+    # The timer and the UART interrupt, the latter through the PLIC, source 10:
+    # typing this far has needed both.
+    ("r 'cat /sys/devices/system/clocksource/clocksource0/current_clocksource'",
+     equals("riscv_clocksource")),
+    ("r 'grep riscv-timer /proc/interrupts'", counted(r"^\s*\d+:\s+(\d+)\s+RISC-V INTC\s+5\s")),
+    ("r 'grep ttyS0 /proc/interrupts'",
+     counted(r"^\s*\d+:\s+(\d+)\s+SiFive PLIC\s+10\s+\S+\s+ttyS0")),
+]
+
+
+class Failure(Exception):
+    pass
+
+
+class Console:
+    """The guest's console: everything mym has written so far, and a position
+    in it up to which the test has read."""
+
+    def __init__(self, process, deadline):
+        self.process = process
+        self.deadline = deadline
+        self.text = ""
+        self.position = 0
+        self.chunks = queue.Queue()
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        while chunk := self.process.stdout.read1(65536):
+            self.chunks.put(chunk)
+        self.chunks.put(None)
+
+    def receive(self):
+        """Waits for more output. Returns False once mym has closed its end."""
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure("timed out")
+        try:
+            chunk = self.chunks.get(timeout=remaining)
+        except queue.Empty:
+            raise Failure("timed out") from None
+        if chunk is None:
+            return False
+        self.text += chunk.decode("utf-8", "replace")
+        return True
+
+    def expect(self, pattern, what):
+        """Reads until the pattern appears after the position, and moves the
+        position past it."""
+        pattern = re.compile(pattern)
+        while True:
+            if match := pattern.search(self.text, self.position):
+                self.position = match.end()
+                return match
+            if panic := PANIC.search(self.text):
+                raise Failure(f"the guest reported '{panic[0]}' while waiting for {what}")
+            if not self.receive():
+                raise Failure(f"mym exited with status {self.process.wait()} "
+                              f"while waiting for {what}")
+
+    def send(self, line):
+        self.process.stdin.write(line.encode() + b"\n")
+        self.process.stdin.flush()
+
+    def drain(self):
+        """Reads to the end of the output and returns mym's exit status."""
+        while self.receive():
+            pass
+        return self.process.wait()
+
+
+def boot_and_run(console):
+    console.expect(re.escape(INIT_MARKER), "init to start")
+    console.expect(re.escape(PROMPT), "the first shell prompt")
+    console.send(SETUP)
+    console.expect(re.escape(PROMPT), "the shell prompt")
+    for line, check in SCRIPT:
+        console.send(line)
+        result = console.expect(RESULT, f"the result of: {line}")
+        output, status = result[1].replace("\r", ""), int(result[2])
+        console.expect(re.escape(PROMPT), f"the shell prompt after: {line}")
+        if status != 0:
+            raise Failure(f"exit status {status} from: {line}")
+        if not check(output):
+            raise Failure(f"unexpected output {output!r} from: {line}")
+        print(f"boot_test: ok: {line}", flush=True)
+    console.send("poweroff -f")
+    status = console.drain()
+    if status != 0:
+        raise Failure(f"mym exited with status {status} after poweroff, not 0")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Boots Linux on mym to a shell, runs a fixed script and powers off "
+                    "(VER-SYS-002).")
+    parser.add_argument("mym", help="the mym executable")
+    parser.add_argument("firmware", help="OpenSBI's fw_jump.elf, from build_linux.py")
+    parser.add_argument("image", help="the kernel Image, from build_linux.py")
+    parser.add_argument("--timeout", type=float, default=600,
+                        help="seconds allowed for the whole test (default %(default)s)")
+    parser.add_argument("--ram", type=int, help="RAM in MiB, instead of mym's default")
+    parser.add_argument("--mym-option", action="append", default=[], metavar="OPTION",
+                        help="another option for `mym run`, such as --mym-option=--tier=jit")
+    parser.add_argument("--show-console", action="store_true",
+                        help="print the guest console even when the test passes")
+    arguments = parser.parse_args()
+
+    command = [arguments.mym, "run", arguments.firmware,
+               "--raw", f"{KERNEL_ADDR:#x}={arguments.image}"]
+    if arguments.ram is not None:
+        command += ["--ram", str(arguments.ram)]
+    command += arguments.mym_option
+
+    start = time.monotonic()
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+    console = Console(process, start + arguments.timeout)
+    failure = None
+    try:
+        boot_and_run(console)
+    except Failure as error:
+        failure = str(error)
+    except BrokenPipeError:
+        failure = f"mym exited with status {process.wait()} while being typed to"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+    elapsed = time.monotonic() - start
+    if failure or arguments.show_console:
+        print("--- guest console ---")
+        print(console.text.replace("\r\n", "\n"))
+        print("--- end of guest console ---")
+    if failure:
+        sys.exit(f"boot_test: FAILED after {elapsed:.1f} s: {failure}")
+    print(f"boot_test: passed in {elapsed:.1f} s")
+
+
+if __name__ == "__main__":
+    main()

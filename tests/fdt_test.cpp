@@ -144,4 +144,29 @@ TEST(Fdt, DescribesTheMachine) {
     EXPECT_EQ(p.at("/reboot:value"), cells({0x7777}));
 
     EXPECT_EQ(p.at("/chosen:stdout-path"), text("/soc/serial@10000000"));
+
+    // BEH-ISA-002, BEH-ISA-003: what an operating system needs to know of
+    // the hart.
+    EXPECT_EQ(p.at("/cpus/cpu@0:mmu-type"), text("riscv,sv39"));
+    const std::string& extensions = p.at("/cpus/cpu@0:riscv,isa-extensions");
+    for (const char* const extension : {"i", "c", "zicboz", "zfa", "zknh", "sstc", "svade"}) {
+        EXPECT_NE(('\0' + extensions).find('\0' + text(extension)), std::string::npos) << extension;
+    }
+    EXPECT_NE(std::string(mym::platform::isa_string).find("_zcb_"), std::string::npos);
+    EXPECT_EQ(p.at("/cpus/cpu@0:riscv,cboz-block-size"), cells({64}));
+    EXPECT_EQ(p.at("/cpus/cpu@0:riscv,cbom-block-size"), cells({64}));
+
+    // BEH-DEV-020: the PLIC, with an M-mode and an S-mode context per hart,
+    // and the UART's interrupt routed through it.
+    EXPECT_NE(p.at("/soc/plic@c000000:compatible").find("sifive,plic-1.0.0"), std::string::npos);
+    EXPECT_EQ(p.at("/soc/plic@c000000:reg"), cells({0, 0x0c00'0000, 0, 0x60'0000}));
+    EXPECT_EQ(p.at("/soc/plic@c000000:interrupts-extended"),
+              intc + cells({11}) + intc + cells({9}));
+    EXPECT_EQ(p.at("/soc/plic@c000000:riscv,ndev"), cells({31}));
+    EXPECT_EQ(p.count("/soc/plic@c000000:interrupt-controller"), 1u);
+    const std::string plic = p.at("/soc/plic@c000000:phandle");
+    EXPECT_NE(plic, intc);
+    EXPECT_NE(plic, power);
+    EXPECT_EQ(p.at("/soc/serial@10000000:interrupt-parent"), plic);
+    EXPECT_EQ(p.at("/soc/serial@10000000:interrupts"), cells({10}));
 }

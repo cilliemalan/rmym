@@ -14,8 +14,11 @@ add_library(mymcore STATIC
     bits.hpp
     bus.cpp
     bus.hpp
+    crypto.hpp
     devices/clint.cpp
     devices/clint.hpp
+    devices/plic.cpp
+    devices/plic.hpp
     devices/power.cpp
     devices/power.hpp
     devices/uart.cpp
@@ -34,6 +37,7 @@ add_library(mymcore STATIC
     interpreter.cpp
     machine.cpp
     machine.hpp
+    mmu.cpp
     platform.hpp
     rvc.cpp
     rvc.hpp

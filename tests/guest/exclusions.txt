@@ -11,9 +11,9 @@
 # no host FPU provides.
 rv64uf-p-fdiv run BEH-FP-005 static rounding modes other than nearest-even are best effort
 rv64ud-p-fdiv run BEH-FP-005 static rounding modes other than nearest-even are best effort
+rv64uf-v-fdiv run BEH-FP-005 static rounding modes other than nearest-even are best effort
+rv64ud-v-fdiv run BEH-FP-005 static rounding modes other than nearest-even are best effort
 
-# Not yet implemented. To be removed in milestone 2.
-rv64mi-p-pmpaddr run BEH-ISA-003 PMP arrives in milestone 2
 
 # Spike drops a load reservation every few thousand instructions, so a
 # store-conditional fails there that succeeds on mym. Both are allowed.

@@ -9,6 +9,8 @@
 
 namespace mym {
 
+class Plic;
+
 /// A 16550-compatible UART (BEH-DEV-030, BEH-DEV-031).
 ///
 /// Transmission is instantaneous: a byte written by the guest is at once
@@ -17,6 +19,10 @@ namespace mym {
 /// so the guest's FIFO-reset and baud-rate settings have no effect on them.
 class Uart final : public Device {
 public:
+    /// Connects the interrupt line to a source of the interrupt controller,
+    /// which must outlive the UART. Unconnected, the line goes nowhere.
+    void connect(Plic& plic, u32 source) noexcept;
+
     bool read(Hart& hart, u64 offset, unsigned size, u64& value) override;
     bool write(Hart& hart, u64 offset, unsigned size, u64 value) override;
 
@@ -35,7 +41,10 @@ public:
 
 private:
     u8 interrupt_identity() const noexcept;
+    void drive_interrupt();
 
+    Plic* plic_ = nullptr;
+    u32 plic_source_ = 0;
     mutable std::mutex mutex_;
     std::deque<u8> receive_;
     std::vector<u8> transmit_;

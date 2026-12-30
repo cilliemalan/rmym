@@ -18,13 +18,16 @@ add_executable(mymtest
     capi_test.cpp
     devices_test.cpp
     elf_test.cpp
+    extensions_test.cpp
     fdt_test.cpp
     fp_test.cpp
     guest_code.hpp
     header_c99_test.c
     interpreter_test.cpp
     machine_test.cpp
+    privileged_test.cpp
     rvc_test.cpp
+    trace_test.cpp
     version_test.cpp
     "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp")
 

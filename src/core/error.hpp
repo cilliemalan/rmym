@@ -10,6 +10,7 @@ enum class ErrorCode {
     invalid_state,
     unsupported,
     invalid_image,
+    not_mapped,
 };
 
 /// Thrown by the core when a request cannot be carried out. A refused request

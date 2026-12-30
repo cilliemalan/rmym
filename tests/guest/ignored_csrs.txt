@@ -10,3 +10,7 @@
 # Time. mym's is a function of retired instructions (BEH-TIME-004); Spike's is
 # not the same function.
 0xc01 time
+
+# A CSR of an extension mym does not have (AIA), which Spike logs a write to
+# whenever mip is written.
+0x309 mvip

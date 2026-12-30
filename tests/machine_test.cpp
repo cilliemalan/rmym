@@ -528,7 +528,7 @@ TEST(Machine, InspectsAndChangesState) {
     EXPECT_MYM_ERROR(machine.write_register(0, 65, 0), ErrorCode::invalid_argument);
     EXPECT_MYM_ERROR(machine.read_register(1, 0), ErrorCode::invalid_argument);
 
-    EXPECT_MYM_ERROR(machine.read_csr(0, 0x180), ErrorCode::invalid_argument); // satp
+    EXPECT_MYM_ERROR(machine.read_csr(0, 0x181), ErrorCode::invalid_argument); // no such CSR
     EXPECT_MYM_ERROR(machine.read_csr(0, 0x1000), ErrorCode::invalid_argument);
     EXPECT_MYM_ERROR(machine.write_csr(0, mym::csr::mhartid, 1), ErrorCode::invalid_argument);
 

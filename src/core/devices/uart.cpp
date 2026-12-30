@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "core/devices/plic.hpp"
+
 namespace mym {
 
 namespace {
@@ -38,6 +40,19 @@ u8 Uart::interrupt_identity() const noexcept {
         return iir_transmit_empty;
     }
     return iir_none;
+}
+
+void Uart::connect(Plic& plic, u32 source) noexcept {
+    plic_ = &plic;
+    plic_source_ = source;
+}
+
+/// Puts the level of the interrupt line on the interrupt controller. Called
+/// with the mutex held, after anything that can change the level.
+void Uart::drive_interrupt() {
+    if (plic_ != nullptr) {
+        plic_->set_level(plic_source_, interrupt_identity() != iir_none);
+    }
 }
 
 bool Uart::interrupt_pending() const {
@@ -94,6 +109,7 @@ bool Uart::read(Hart& /*hart*/, u64 offset, unsigned size, u64& value) {
     default:
         break; // the rest of the page reads as zero
     }
+    drive_interrupt();
     value = result;
     return true;
 }
@@ -141,6 +157,7 @@ bool Uart::write(Hart& /*hart*/, u64 offset, unsigned size, u64 value) {
     default:
         break; // status registers and the rest of the page ignore writes
     }
+    drive_interrupt();
     return true;
 }
 
@@ -155,11 +172,13 @@ void Uart::reset() {
     divisor_low_ = 0;
     divisor_high_ = 0;
     transmit_empty_pending_ = false;
+    drive_interrupt();
 }
 
 void Uart::supply(const u8* data, std::size_t size) {
     const std::lock_guard lock(mutex_);
     receive_.insert(receive_.end(), data, data + size);
+    drive_interrupt();
 }
 
 std::size_t Uart::take(u8* buffer, std::size_t capacity) noexcept {

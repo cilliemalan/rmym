@@ -42,14 +42,45 @@ MachineConfig validated(const MachineConfig& config) {
 
 constexpr u64 never = std::numeric_limits<u64>::max();
 
+/// The CSRs whose changes the trace reports: those that hold state of their
+/// own. Views of another CSR (sstatus, sie, sip, fcsr) and the counters,
+/// which change with every instruction, are left out.
+constexpr u32 traced_csrs[] = {
+    csr::fflags,        csr::frm,           csr::mstatus,       csr::medeleg,
+    csr::mideleg,       csr::mie,           csr::mtvec,         csr::mcounteren,
+    csr::menvcfg,       csr::mscratch,      csr::mepc,          csr::mcause,
+    csr::mtval,         csr::mip,           csr::mseccfg,       csr::pmpcfg0,
+    csr::pmpcfg2,       csr::pmpaddr0,      csr::pmpaddr0 + 1,  csr::pmpaddr0 + 2,
+    csr::pmpaddr0 + 3,  csr::pmpaddr0 + 4,  csr::pmpaddr0 + 5,  csr::pmpaddr0 + 6,
+    csr::pmpaddr0 + 7,  csr::pmpaddr0 + 8,  csr::pmpaddr0 + 9,  csr::pmpaddr0 + 10,
+    csr::pmpaddr0 + 11, csr::pmpaddr0 + 12, csr::pmpaddr0 + 13, csr::pmpaddr0 + 14,
+    csr::pmpaddr15,     csr::stvec,         csr::scounteren,    csr::senvcfg,
+    csr::sscratch,      csr::sepc,          csr::scause,        csr::stval,
+    csr::satp,          csr::stimecmp,
+};
+
+/// Appends one change to a trace record.
+void append_change(std::vector<u8>& out, u8 kind, unsigned size, u32 number, u64 address,
+                   u64 value) {
+    u8 bytes[trace::change_size] = {};
+    bytes[0] = kind;
+    bytes[1] = static_cast<u8>(size);
+    store_le(bytes + 2, static_cast<u16>(number));
+    store_le(bytes + 8, address);
+    store_le(bytes + 16, value);
+    out.insert(out.end(), bytes, bytes + sizeof(bytes));
+}
+
 } // namespace
 
 Machine::Machine(const MachineConfig& config)
     : config_(validated(config)), bus_(config.ram_mib * platform::mib),
-      hart_(0, bus_, config.instructions_per_tick) {
+      hart_(0, bus_, config.instructions_per_tick), plic_(&hart_, 1) {
     bus_.map(platform::power_base, platform::power_size, power_);
     bus_.map(platform::clint_base, platform::clint_size, clint_);
+    bus_.map(platform::plic_base, platform::plic_size, plic_);
     bus_.map(platform::uart_base, platform::uart_size, uart_);
+    uart_.connect(plic_, platform::uart_interrupt);
 
     device_tree_ = build_device_tree(DeviceTreeConfig{bus_.ram_size(), config_.hart_count});
     // The device tree sits in the last pages of RAM.
@@ -160,6 +191,67 @@ bool Machine::is_breakpoint(u64 address) const noexcept {
     return std::binary_search(breakpoints_.begin(), breakpoints_.end(), address);
 }
 
+void Machine::trace_begin() {
+    TraceSnapshot& before = trace_before_;
+    before.pc = hart_.pc;
+    before.privilege = hart_.privilege;
+    before.instruction = 0;
+    hart_.peek_instruction(before.instruction);
+    if ((before.instruction & 3) != 3) {
+        before.instruction &= 0xffff;
+    }
+    std::copy(std::begin(hart_.x), std::end(hart_.x), before.x);
+    std::copy(std::begin(hart_.f), std::end(hart_.f), before.f);
+    before.csrs.resize(std::size(traced_csrs));
+    for (std::size_t index = 0; index < std::size(traced_csrs); ++index) {
+        hart_.csr_read(traced_csrs[index], before.csrs[index]);
+    }
+    hart_.logged_stores().clear();
+}
+
+/// Appends the record of the step that trace_begin preceded: whatever the
+/// hart's state now differs in.
+void Machine::trace_end(u8 kind) {
+    const TraceSnapshot& before = trace_before_;
+    const std::size_t start = trace_.size();
+    u8 header[trace::header_size] = {};
+    header[4] = kind;
+    header[5] = static_cast<u8>(before.privilege);
+    store_le(header + 6, static_cast<u16>(hart_.id()));
+    store_le(header + 8, before.pc);
+    store_le(header + 16, before.instruction);
+    trace_.insert(trace_.end(), header, header + sizeof(header));
+
+    u32 changes = 0;
+    for (u32 number = 0; number < 32; ++number) {
+        if (hart_.x[number] != before.x[number]) {
+            append_change(trace_, trace::integer_register, 8, number, 0, hart_.x[number]);
+            ++changes;
+        }
+    }
+    for (u32 number = 0; number < 32; ++number) {
+        if (hart_.f[number] != before.f[number]) {
+            append_change(trace_, trace::float_register, 8, number, 0, hart_.f[number]);
+            ++changes;
+        }
+    }
+    for (std::size_t index = 0; index < std::size(traced_csrs); ++index) {
+        u64 value = 0;
+        hart_.csr_read(traced_csrs[index], value);
+        if (value != before.csrs[index]) {
+            append_change(trace_, trace::csr, 8, traced_csrs[index], 0, value);
+            ++changes;
+        }
+    }
+    for (const Hart::LoggedStore& store : hart_.logged_stores()) {
+        append_change(trace_, trace::memory, store.size, 0, store.address, store.value);
+        ++changes;
+    }
+    hart_.logged_stores().clear();
+    store_le(trace_.data() + start, static_cast<u32>(trace_.size() - start));
+    store_le(trace_.data() + start + 20, changes);
+}
+
 StopReason Machine::run_hart(u64 end, bool stepping) {
     Hart& hart = hart_;
     const bool watch_breakpoints = !stepping && !breakpoints_.empty();
@@ -178,27 +270,35 @@ StopReason Machine::run_hart(u64 end, bool stepping) {
         if (hart.clock >= end) {
             return StopReason::budget_exhausted;
         }
+        if (tracing_ && trace_.size() - trace_read_offset_ >= trace::buffer_limit) {
+            return StopReason::trace_full;
+        }
 
-        const u64 ready = hart.pending_interrupts() & hart.mie;
         if (hart.waiting) {
-            if (ready != 0) {
-                hart.waiting = false;
+            if ((hart.pending_interrupts() & hart.mie) != 0) {
+                hart.waiting = false; // whether or not the interrupt can be taken
             } else {
-                // BEH-TIME-005: time jumps to the timer deadline or the end
-                // of the slice, whichever is first.
-                const u64 deadline = hart.timer_deadline();
-                const bool timer_armed = (hart.mie & interrupt::mti) != 0 && deadline != never;
-                if (timer_armed && deadline < end) {
-                    hart.skip_to(deadline);
+                // BEH-TIME-005: time jumps to the next timer deadline that
+                // can end the wait, or to the end of the slice, whichever is
+                // first.
+                const u64 wake = hart.next_timer_event(true);
+                if (wake < end) {
+                    hart.skip_to(wake);
                     continue;
                 }
                 hart.skip_to(end);
-                return timer_armed ? StopReason::budget_exhausted : StopReason::idle;
+                return wake != never ? StopReason::budget_exhausted : StopReason::idle;
             }
         }
-        if (ready != 0 && (hart.mstatus & mstatus::mie) != 0) {
+        if (tracing_) {
+            trace_begin();
+        }
+        if (const u64 ready = hart.deliverable_interrupts(); ready != 0) {
             hart.take_interrupt(ready);
             made_progress = true;
+            if (tracing_) {
+                trace_end(trace::trap);
+            }
             continue;
         }
 
@@ -208,17 +308,17 @@ StopReason Machine::run_hart(u64 end, bool stepping) {
         made_progress = true;
 
         if (hart.landing_pad_expected && !hart.check_landing_pad()) {
+            if (tracing_) {
+                trace_end(trace::trap);
+            }
             continue; // trapped instead
         }
 
-        // Run until the slice ends or the timer interrupt becomes pending,
-        // or for one instruction while breakpoints need checking.
-        u64 burst_end = end;
-        const u64 deadline = hart.timer_deadline();
-        if (deadline > hart.clock) {
-            burst_end = std::min(burst_end, deadline);
-        }
-        if (watch_breakpoints) {
+        // Run until the slice ends or a timer interrupt becomes pending, or
+        // for one instruction while breakpoints need checking or the trace
+        // is on.
+        u64 burst_end = std::min(end, hart.next_timer_event(false));
+        if (watch_breakpoints || tracing_) {
             burst_end = std::min(burst_end, hart.clock + 1);
         }
 
@@ -230,7 +330,12 @@ StopReason Machine::run_hart(u64 end, bool stepping) {
             stop_requested_.store(false, std::memory_order_seq_cst);
             return StopReason::stop_requested;
         }
+        const u64 clock_before = hart.clock;
+        const u64 retired_before = hart.retired();
         hart.run();
+        if (tracing_ && hart.clock != clock_before) {
+            trace_end(hart.retired() != retired_before ? trace::retired : trace::trap);
+        }
     }
 }
 
@@ -369,6 +474,46 @@ void Machine::write_memory(u64 address, std::span<const u8> bytes) {
         throw Error(ErrorCode::invalid_argument, "the range is not in RAM");
     }
     std::copy(bytes.begin(), bytes.end(), memory);
+}
+
+u64 Machine::translate(u32 hart, u64 address, Access access) {
+    require_hart(hart);
+    if (access != Access::read && access != Access::write && access != Access::execute) {
+        throw Error(ErrorCode::invalid_argument, "no such kind of access");
+    }
+    u64 physical = 0;
+    if (!hart_.translate(address, access, physical)) {
+        throw Error(ErrorCode::not_mapped, "the access would fault");
+    }
+    return physical;
+}
+
+void Machine::set_trace(bool enabled) {
+    if (enabled != tracing_) {
+        tracing_ = enabled;
+        hart_.set_store_logging(enabled);
+    }
+}
+
+std::size_t Machine::trace_read(u8* buffer, std::size_t capacity) {
+    std::size_t copied = 0;
+    while (trace_read_offset_ < trace_.size()) {
+        const std::size_t size = load_le<u32>(trace_.data() + trace_read_offset_);
+        if (size > capacity - copied) {
+            if (copied == 0) {
+                throw Error(ErrorCode::invalid_argument, "the buffer is too small for a record");
+            }
+            break;
+        }
+        std::copy_n(trace_.data() + trace_read_offset_, size, buffer + copied);
+        copied += size;
+        trace_read_offset_ += size;
+    }
+    if (trace_read_offset_ == trace_.size()) {
+        trace_.clear();
+        trace_read_offset_ = 0;
+    }
+    return copied;
 }
 
 void Machine::add_breakpoint(u32 hart, u64 address) {

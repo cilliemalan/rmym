@@ -108,7 +108,9 @@ TEST(Elf, RejectsOtherKindsOfFile) {
     EXPECT_TRUE(rejected(with(0, 0x7e))) << "magic";
     EXPECT_TRUE(rejected(with(4, 1))) << "32-bit";
     EXPECT_TRUE(rejected(with(5, 2))) << "big-endian";
-    EXPECT_TRUE(rejected(with(16, 3))) << "a shared object, not an executable";
+    EXPECT_TRUE(rejected(with(16, 1))) << "a relocatable object, not an executable";
+    EXPECT_FALSE(rejected(with(16, 3)))
+        << "a position-independent executable, as stock OpenSBI is (BEH-BOOT-005)";
     EXPECT_TRUE(rejected(with(18, 62))) << "x86-64";
     EXPECT_TRUE(rejected(with(54, 32))) << "program header size";
 }
