@@ -4,10 +4,14 @@
 #include <mym/mym.h>
 
 #include "guest_code.hpp"
+#include "temp_file.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <string>
 #include <vector>
 
 // Defined in header_c99_test.c.
@@ -57,6 +61,7 @@ TEST(CApi, DescribesStatuses) {
     EXPECT_STREQ(mym_status_string(MYM_ERROR_NOT_MAPPED), "address not mapped");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_INVALID_SNAPSHOT), "invalid snapshot");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_HOST_FAILURE), "host failure");
+    EXPECT_STREQ(mym_status_string(MYM_ERROR_DISK_MISMATCH), "disk mismatch");
 }
 
 TEST(CApi, DescribesUnknownStatus) {
@@ -77,6 +82,7 @@ TEST(CApi, StatusAndStopReasonValuesAreStable) {
     EXPECT_EQ(MYM_ERROR_NOT_MAPPED, 7);
     EXPECT_EQ(MYM_ERROR_INVALID_SNAPSHOT, 8);
     EXPECT_EQ(MYM_ERROR_HOST_FAILURE, 9);
+    EXPECT_EQ(MYM_ERROR_DISK_MISMATCH, 10);
     EXPECT_EQ(MYM_STOP_BUDGET_EXHAUSTED, 0);
     EXPECT_EQ(MYM_STOP_IDLE, 1);
     EXPECT_EQ(MYM_STOP_BREAKPOINT, 2);
@@ -661,4 +667,188 @@ TEST(CApi, Trace) {
     EXPECT_EQ(mym_machine_trace_read(m.machine, record, sizeof(record), nullptr),
               MYM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(mym_machine_trace_read(m.machine, nullptr, 1, &size), MYM_ERROR_INVALID_ARGUMENT);
+}
+
+// --- Disks -------------------------------------------------------------------
+
+namespace {
+
+/// A machine of 1 MiB with one disk.
+mym_status create_with_disk(const mym_disk_config& disk, mym_machine** machine) {
+    mym_machine_config config;
+    mym_machine_config_init(&config);
+    config.ram_mib = 1;
+    config.tier_policy = MYM_TIER_INTERPRETER_ONLY;
+    config.disks = &disk;
+    config.disk_count = 1;
+    return mym_machine_create(&config, machine);
+}
+
+/// Loads the guest that makes one request of the disk, runs it to its
+/// power-off and returns its exit code: the status the disk answered with.
+uint32_t run_disk_guest(mym_machine* machine, uint32_t type, uint64_t sector,
+                        const std::vector<mym::u8>& data) {
+    const std::vector<mym::u8> code = mymtest::disk_guest();
+    const std::vector<mym::u8> request = mymtest::disk_guest_request(type, sector, data);
+    EXPECT_EQ(mym_machine_load_raw(machine, ram_base, code.data(), code.size()), MYM_OK);
+    EXPECT_EQ(mym_machine_load_raw(machine, ram_base + mymtest::disk_guest_data, request.data(),
+                                   request.size()),
+              MYM_OK);
+    mym_run_result result{};
+    EXPECT_EQ(mym_machine_run(machine, 1000, &result), MYM_OK);
+    EXPECT_EQ(result.reason, MYM_STOP_POWER_OFF);
+    return result.exit_code;
+}
+
+} // namespace
+
+// INT-CFG-001, INT-CFG-005: a configuration without disks has none, and one
+// from before there were disks is still a configuration.
+TEST(CApi, ConfigInitHasNoDisks) {
+    mym_machine_config config;
+    std::memset(&config, 0xff, sizeof(config));
+    mym_machine_config_init(&config);
+    EXPECT_EQ(config.disks, nullptr);
+    EXPECT_EQ(config.disk_count, 0u);
+
+    // A caller compiled before the disks were added: its structure ends
+    // before them, and what lies there is not read.
+    std::memset(&config.disks, 0xff, sizeof(config.disks));
+    config.disk_count = 99;
+    config.ram_mib = 1;
+    config.struct_size = offsetof(mym_machine_config, disks);
+    mym_machine* machine = nullptr;
+    EXPECT_EQ(mym_machine_create(&config, &machine), MYM_OK);
+    mym_machine_destroy(machine);
+}
+
+// INT-CFG-002, INT-CFG-005: the disks of a configuration are checked, and a
+// file that is no disk file is refused, with nothing created.
+TEST(CApi, CreateRejectsBadDisks) {
+    const mymtest::TempFile file(std::vector<mym::u8>(4096, 1));
+    const std::string path = file.path();
+    static char marker;
+    const auto create = [&](mym_disk_config disk, uint32_t count = 1) {
+        mym_machine_config config;
+        mym_machine_config_init(&config);
+        config.ram_mib = 1;
+        const mym_disk_config disks[5] = {disk, disk, disk, disk, disk};
+        config.disks = disks;
+        config.disk_count = count;
+        auto* machine = reinterpret_cast<mym_machine*>(&marker);
+        const mym_status status = mym_machine_create(&config, &machine);
+        if (status == MYM_OK) {
+            mym_machine_destroy(machine);
+        } else {
+            EXPECT_EQ(machine, nullptr) << "*out is NULL on failure";
+        }
+        return status;
+    };
+    const mym_disk_config good{path.c_str(), 0, 0};
+    EXPECT_EQ(create(good), MYM_OK);
+    EXPECT_EQ(create(good, 4), MYM_OK);
+    EXPECT_EQ(create(good, 5), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(create({nullptr, 0, 0}), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(create({path.c_str(), 4, 0}), MYM_ERROR_INVALID_ARGUMENT) << "no such flag";
+    EXPECT_EQ(create({path.c_str(), MYM_DISK_READ_ONLY | MYM_DISK_COMMIT, 0}),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(create({path.c_str(), 0, 100}), MYM_ERROR_INVALID_ARGUMENT) << "not whole blocks";
+    EXPECT_EQ(create({path.c_str(), MYM_DISK_READ_ONLY, 100}), MYM_OK);
+    EXPECT_EQ(create({path.c_str(), MYM_DISK_COMMIT, 4096}), MYM_OK);
+
+    const std::string missing = path + ".is-not-there";
+    EXPECT_EQ(create({missing.c_str(), 0, 0}), MYM_ERROR_HOST_FAILURE);
+    const mymtest::TempFile ragged(std::vector<mym::u8>(1000, 1));
+    const std::string ragged_path = ragged.path();
+    EXPECT_EQ(create({ragged_path.c_str(), 0, 0}), MYM_ERROR_INVALID_IMAGE);
+
+    mym_machine_config config;
+    mym_machine_config_init(&config);
+    config.disk_count = 1; // and no disks
+    auto* machine = reinterpret_cast<mym_machine*>(&marker);
+    EXPECT_EQ(mym_machine_create(&config, &machine), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(machine, nullptr);
+}
+
+// INT-DISK-001, BEH-DEV-066, VER-UNIT-003: a guest writes to its disk, and
+// the file has what it wrote once the disk is committed, and not before.
+TEST(CApi, CommitsWhatAGuestWroteToItsDisk) {
+    const std::vector<mym::u8> content(16 * 512, 0x11);
+    const mymtest::TempFile file(content);
+    const std::string path = file.path();
+    const std::vector<mym::u8> written(512, 0x6b);
+
+    mym_machine* machine = nullptr;
+    ASSERT_EQ(create_with_disk({path.c_str(), MYM_DISK_COMMIT, 0}, &machine), MYM_OK);
+    EXPECT_EQ(run_disk_guest(machine, 1, 5, written), 0u);
+    EXPECT_EQ(file.contents(), content);
+    EXPECT_EQ(mym_machine_disk_commit(machine, 0), MYM_OK) << "after the power-off";
+    std::vector<mym::u8> expected = content;
+    std::copy(written.begin(), written.end(), expected.begin() + 5 * 512);
+    EXPECT_EQ(file.contents(), expected);
+    EXPECT_EQ(mym_machine_disk_commit(machine, 0), MYM_OK) << "nothing more to write";
+    EXPECT_EQ(mym_machine_disk_commit(machine, 1), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_disk_commit(nullptr, 0), MYM_ERROR_INVALID_ARGUMENT);
+    mym_machine_destroy(machine);
+
+    // A disk that is not to be committed keeps what was written to itself,
+    // and a read-only one refuses the write.
+    ASSERT_EQ(create_with_disk({path.c_str(), 0, 0}, &machine), MYM_OK);
+    EXPECT_EQ(run_disk_guest(machine, 1, 6, written), 0u);
+    EXPECT_EQ(mym_machine_disk_commit(machine, 0), MYM_ERROR_INVALID_STATE);
+    mym_machine_destroy(machine);
+    ASSERT_EQ(create_with_disk({path.c_str(), MYM_DISK_READ_ONLY, 0}, &machine), MYM_OK);
+    EXPECT_EQ(run_disk_guest(machine, 1, 6, written), 1u) << "an I/O error";
+    mym_machine_destroy(machine);
+    EXPECT_EQ(file.contents(), expected);
+
+    // A write past the write capacity is an I/O error too (BEH-DEV-064).
+    ASSERT_EQ(create_with_disk({path.c_str(), 0, 4096}, &machine), MYM_OK);
+    EXPECT_EQ(run_disk_guest(machine, 1, 7, std::vector<mym::u8>(1024, 1)), 1u);
+    mym_machine_destroy(machine);
+}
+
+// INT-SNAP-006, INT-SNAP-007: a snapshot of a machine with a disk is
+// restored beside the file it was taken with, named again, and no other.
+TEST(CApi, RestoresAMachineBesideItsDiskFile) {
+    const std::vector<mym::u8> content(16 * 512, 0x22);
+    const mymtest::TempFile file(content);
+    const std::string path = file.path();
+    mym_machine* machine = nullptr;
+    ASSERT_EQ(create_with_disk({path.c_str(), 0, 8192}, &machine), MYM_OK);
+    EXPECT_EQ(run_disk_guest(machine, 1, 2, std::vector<mym::u8>(512, 0x7c)), 0u);
+    uint64_t size = 0;
+    ASSERT_EQ(mym_machine_snapshot(machine, &size), MYM_OK);
+    std::vector<mym::u8> snapshot(size);
+    size_t taken = 0;
+    ASSERT_EQ(mym_machine_snapshot_read(machine, snapshot.data(), snapshot.size(), &taken), MYM_OK);
+    mym_machine_destroy(machine);
+
+    mym_machine_config config;
+    mym_machine_config_init(&config);
+    mym_machine* copy = nullptr;
+    EXPECT_EQ(mym_machine_restore(&config, snapshot.data(), snapshot.size(), &copy),
+              MYM_ERROR_DISK_MISMATCH)
+        << "no file was named";
+    EXPECT_EQ(copy, nullptr);
+    EXPECT_EQ(mym_machine_restore(nullptr, snapshot.data(), snapshot.size(), &copy),
+              MYM_ERROR_DISK_MISMATCH);
+
+    const mymtest::TempFile other(std::vector<mym::u8>(16 * 512, 0x23));
+    const std::string other_path = other.path();
+    mym_disk_config disk{other_path.c_str(), 0, 0};
+    config.disks = &disk;
+    config.disk_count = 1;
+    EXPECT_EQ(mym_machine_restore(&config, snapshot.data(), snapshot.size(), &copy),
+              MYM_ERROR_DISK_MISMATCH);
+
+    // The file itself, to be committed this time: the delta is the
+    // snapshot's, and goes into the file.
+    disk = {path.c_str(), MYM_DISK_COMMIT, 0};
+    ASSERT_EQ(mym_machine_restore(&config, snapshot.data(), snapshot.size(), &copy), MYM_OK);
+    EXPECT_EQ(mym_machine_disk_commit(copy, 0), MYM_OK);
+    mym_machine_destroy(copy);
+    std::vector<mym::u8> expected = content;
+    std::fill_n(expected.begin() + 2 * 512, 512, mym::u8{0x7c});
+    EXPECT_EQ(file.contents(), expected);
 }

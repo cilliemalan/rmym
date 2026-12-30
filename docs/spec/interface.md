@@ -33,8 +33,8 @@ A machine is created from a configuration that cannot change afterwards.
 | Disks | none | Up to four **disks**, each a disk file and how it is used (INT-CFG-005). |
 
 Fields are added to the configuration structure in the milestone that
-implements them. So far it has the first five, and the disks come next;
-`jit-forced` is refused as unsupported on a host the JIT has no backend for.
+implements them. So far it has the first five and the disks; `jit-forced`
+is refused as unsupported on a host the JIT has no backend for.
 
 - **INT-CFG-001** The configuration is a versioned structure: its first field
   states its size, so fields can be added without breaking existing callers.
@@ -66,11 +66,8 @@ for what each status means.
 
 Implemented so far (milestones 1, 2 and 4, and kernel boot): lifecycle,
 running, the UART, registers, CSRs, memory, translation, breakpoints,
-single-stepping, the trace and snapshots. Still to come, in milestone 5: the
-disks first, then the input device and the framebuffer. Of the disks the
-core has the device, read-only, and the host-error stop reason and
-host-failure status are in `mym.h`; nothing else of them is in the C API
-yet, and a machine with a disk cannot yet be snapshotted.
+single-stepping, the trace, snapshots and disks. Still to come, in milestone
+5: the input device and the framebuffer.
 
 ### Lifecycle
 
@@ -325,7 +322,7 @@ yet, and a machine with a disk cannot yet be snapshotted.
 
 ### Messages
 
-The protocol is version 1 and its magic value is `0x314d594d` (the bytes
+The protocol is version 2 and its magic value is `0x314d594d` (the bytes
 `MYM1`). A reply has the type and sequence number of its request, and its
 payload begins with a 32-bit `mym_status`. Fields are listed in order, with
 their widths in bits; *bytes* is the rest of the payload. A request whose
@@ -338,7 +335,7 @@ zeroes for fixed fields, and no bytes.
 | Type | Request | C function | Request payload | Reply after the status |
 |---|---|---|---|---|
 | 1 | Hello | (handshake) | magic 32, version 32 | magic 32, version 32, library version as text |
-| 2 | Create | `mym_machine_create` | hart count 32, instructions per tick 32, RAM MiB 64, tier policy 32, JIT threads 32 | |
+| 2 | Create | `mym_machine_create` | hart count 32, instructions per tick 32, RAM MiB 64, tier policy 32, JIT threads 32, disk count 32, zero 32, and for each disk: write capacity 64, flags 32, path length 32, the path | |
 | 3 | Destroy | `mym_machine_destroy` | | |
 | 4 | Load ELF | `mym_machine_load_elf` | bytes | |
 | 5 | Load raw | `mym_machine_load_raw` | address 64, bytes | |
@@ -366,6 +363,8 @@ zeroes for fixed fields, and no bytes.
 | 27 | Snapshot | `mym_machine_snapshot` | | size 64 |
 | 28 | Snapshot read | `mym_machine_snapshot_read` | capacity 32 | bytes |
 | 29 | Restore | `mym_machine_restore` | tier policy 32, JIT threads 32, last 32, zero 32, bytes | |
+| 30 | Disk commit | `mym_machine_disk_commit` | disk 32 | |
+| 31 | Restore disk | `mym_machine_restore` | flags 32, bytes: the path | |
 
 A snapshot may be larger than a frame, so Restore takes it in pieces
 (INT-PROTO-011): each request carries the next bytes of it, and the one whose
@@ -373,20 +372,14 @@ A snapshot may be larger than a frame, so Restore takes it in pieces
 from the whole. Until then there is no machine. Like Create it succeeds once
 (INT-PROTO-009), and a machine process has one or the other.
 
-Disks, which are not built yet, change three things here, and with them the
-protocol's version becomes 2:
-
-| Type | Request | C function | Request payload | Reply after the status |
-|---|---|---|---|---|
-| 2 | Create | `mym_machine_create` | as now, then disk count 32, zero 32, and for each disk: write capacity 64, flags 32, path length 32, the path | |
-| 30 | Disk commit | `mym_machine_disk_commit` | disk 32 | |
-| 31 | Restore disk | `mym_machine_restore` | flags 32, bytes: the path | |
-
 Bit 0 of a disk's flags says that it is read-only and bit 1 that it may be
 committed; the others are zero, and in Restore disk bit 0 is too, since the
-snapshot says which disks are read-only. Each Restore disk names the file
-of the next disk of the snapshot, and all of them come before the Restore
-whose `last` is 1.
+snapshot says which disks are read-only. A write capacity of 0 is the
+default. A path is UTF-8, not empty, and has no NUL in it. Each Restore disk
+names the file of the next disk of the snapshot, and all of them come before
+the Restore whose `last` is 1; whether that Restore makes a machine or not,
+the files named are then forgotten. Version 1 of the protocol had no disks:
+its Create ended at the JIT threads.
 
 `mym_version` is answered by the handshake. `mym_status_string` and
 `mym_machine_config_init` operate on no machine and have no request: a

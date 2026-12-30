@@ -30,10 +30,10 @@ std::vector<u8> Machine::snapshot() {
     if (state_ == State::failed || state_ == State::host_failed) { // INT-SNAP-005
         throw Error(ErrorCode::invalid_state, "the machine has failed");
     }
-    if (!disks_.empty()) {
-        // A disk's section, and the restore that names its file again,
-        // come with the delta (INT-SNAP-006).
-        throw Error(ErrorCode::unsupported, "a machine with a disk cannot be snapshotted yet");
+    // INT-SNAP-007: a disk file that cannot be read fails the snapshot
+    // before any of it is made.
+    for (const std::unique_ptr<Disk>& disk : disks_) {
+        disk->file_digest();
     }
     std::vector<u8> bytes;
     SnapshotWriter out(bytes);
@@ -45,6 +45,13 @@ std::vector<u8> Machine::snapshot() {
     out.word(config_.hart_count);
     out.word(config_.instructions_per_tick);
     out.quad(config_.ram_mib);
+    // What of a disk is the machine's: not its file, nor whether it may be
+    // committed, which whoever restores says again (INT-SNAP-006).
+    out.word(static_cast<u32>(config_.disks.size()));
+    for (const DiskConfig& disk : config_.disks) {
+        out.flag(disk.read_only);
+        out.quad(disk.read_only ? 0 : disk.write_capacity);
+    }
     out.end_section();
 
     // The machine's own: what state it is in, and what it reloads at a
@@ -85,6 +92,11 @@ std::vector<u8> Machine::snapshot() {
     out.begin_section(snapshot::power);
     power_.save(out);
     out.end_section();
+    for (u32 slot = 0; slot < disks_.size(); ++slot) {
+        out.begin_section(snapshot::virtio);
+        virtio_[slot]->save(out);
+        out.end_section();
+    }
 
     bus_.save_ram(out);
 
@@ -110,6 +122,19 @@ std::unique_ptr<Machine> Machine::restore(std::span<const u8> snapshot, const Ma
     config.hart_count = configuration.word();
     config.instructions_per_tick = configuration.word();
     config.ram_mib = configuration.quad();
+    const u32 disk_count = configuration.word();
+    require(disk_count <= platform::max_disks, "the configuration is out of range");
+    if (disk_count != config.disks.size()) {
+        // INT-SNAP-006. Not the snapshot's fault: the files were not named.
+        throw Error(ErrorCode::disk_mismatch,
+                    "the snapshot's disks and the files given are not as many");
+    }
+    for (DiskConfig& disk : config.disks) {
+        disk.read_only = configuration.flag();
+        disk.write_capacity = configuration.quad();
+        require(disk.write_capacity % disk::block_size == 0,
+                "a disk's write capacity is not whole blocks");
+    }
     configuration.done();
     // Checked here, so that what a snapshot gets wrong is the snapshot's
     // fault and not an argument's.
@@ -209,6 +234,9 @@ void Machine::load(SnapshotReader& in) {
     load_device(snapshot::uart, uart_);
     load_device(snapshot::power, power_);
     require(power_.hart() < harts_.size(), "the power device was asked by no hart");
+    for (u32 slot = 0; slot < disks_.size(); ++slot) {
+        load_device(snapshot::virtio, *virtio_[slot]);
+    }
 
     // RAM is zeroes, and what the snapshot holds of it goes in. The device
     // tree and the images are in there as the guest left them.

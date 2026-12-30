@@ -4,6 +4,7 @@
 
 #include "core/devices/plic.hpp"
 #include "core/hart.hpp"
+#include "core/snapshot.hpp"
 
 namespace mym {
 
@@ -59,6 +60,67 @@ void VirtioMmio::reset_device() noexcept {
 void VirtioMmio::reset() {
     const std::lock_guard lock(mutex_);
     reset_device();
+    drive_interrupt();
+}
+
+void VirtioMmio::save(SnapshotWriter& out) const {
+    const std::lock_guard lock(mutex_);
+    out.word(status_);
+    out.word(interrupt_status_);
+    out.word(device_features_select_);
+    out.word(driver_features_select_);
+    out.quad(driver_features_);
+    out.word(queue_select_);
+    for (const Queue& queue : queues_) {
+        out.word(queue.size);
+        out.flag(queue.ready);
+        out.quad(queue.descriptors);
+        out.quad(queue.driver);
+        out.quad(queue.device);
+        out.word(queue.next_available);
+        out.word(queue.used);
+    }
+    model_->save(out);
+}
+
+void VirtioMmio::load(SnapshotReader& in) {
+    using snapshot::require;
+    const std::lock_guard lock(mutex_);
+    // Each register holds what a write of it can leave (IMP-SNAP-004).
+    status_ = in.word();
+    require((status_ & ~(status_acknowledge | status_driver | status_driver_ok |
+                         status_features_ok | status_needs_reset | status_failed)) == 0,
+            "a virtio device has a status there is none of");
+    interrupt_status_ = in.word();
+    require((interrupt_status_ & ~(interrupt_used | interrupt_configuration)) == 0,
+            "a virtio device raises an interrupt there is none of");
+    device_features_select_ = in.word();
+    driver_features_select_ = in.word();
+    driver_features_ = in.quad();
+    require((status_ & status_features_ok) == 0 || ((driver_features_ & ~offered()) == 0 &&
+                                                    (driver_features_ & feature_version_1) != 0),
+            "a virtio device agreed to features it does not offer");
+    queue_select_ = in.word();
+    for (u32 index = 0; index < max_queues; ++index) {
+        Queue& queue = queues_[index];
+        queue.size = in.word();
+        queue.ready = in.flag();
+        queue.descriptors = in.quad();
+        queue.driver = in.quad();
+        queue.device = in.quad();
+        const u32 next_available = in.word();
+        const u32 used = in.word();
+        require(next_available <= 0xffff && used <= 0xffff, "a virtio queue's index is too wide");
+        queue.next_available = static_cast<u16>(next_available);
+        queue.used = static_cast<u16>(used);
+        require(!queue.ready || (queue.size <= max_queue_size && std::has_single_bit(queue.size)),
+                "a virtio queue is ready with a size it cannot have");
+        require(index < model_->queue_count() ||
+                    (queue.size == 0 && !queue.ready && queue.descriptors == 0 &&
+                     queue.driver == 0 && queue.device == 0 && next_available == 0 && used == 0),
+                "a virtio device has a queue it does not have");
+    }
+    model_->load(in);
     drive_interrupt();
 }
 

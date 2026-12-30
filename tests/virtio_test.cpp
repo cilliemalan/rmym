@@ -7,15 +7,21 @@
 #include "core/fdt.hpp"
 #include "core/machine.hpp"
 #include "core/platform.hpp"
+#include "core/sha256.hpp"
+#include "core/snapshot.hpp"
 #include "device_tree.hpp"
 #include "guest_code.hpp"
 #include "temp_file.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <memory>
+#include <string>
 #include <vector>
 
 using namespace rv;
@@ -58,7 +64,10 @@ MachineConfig config_with(std::initializer_list<const TempFile*> files) {
     MachineConfig config = mymtest::small_config();
     config.tier_policy = TierPolicy::interpreter_only;
     for (const TempFile* const file : files) {
-        config.disks.push_back(mym::DiskConfig{file->path()});
+        mym::DiskConfig disk;
+        disk.path = file->path();
+        disk.read_only = true;
+        config.disks.push_back(disk);
     }
     return config;
 }
@@ -320,7 +329,7 @@ TEST(Disk, AMachineHasTheDisksItIsConfiguredWith) {
                      ErrorCode::invalid_argument);
 
     MachineConfig missing = mymtest::small_config();
-    missing.disks.push_back(mym::DiskConfig{small.path() + ".is-not-there"});
+    missing.disks.push_back(mym::DiskConfig{small.path() + ".is-not-there", true});
     EXPECT_MYM_ERROR(Machine machine(missing), ErrorCode::host_failure);
 
     const TempFile empty(std::vector<u8>{});
@@ -751,10 +760,470 @@ TEST(Disk, WhatItReadsIntoRamReplacesCompiledCode) {
     }
 }
 
-// INT-SNAP-006 is to come: until a snapshot can hold a disk, a machine that
-// has one says that it cannot be snapshotted, and holds nothing back.
-TEST(Disk, AMachineWithADiskIsNotSnapshottedYet) {
-    const TempFile file(patterned(1));
-    Machine machine(config_with({&file}));
-    EXPECT_MYM_ERROR(machine.snapshot(), ErrorCode::unsupported);
+// --- The delta ---------------------------------------------------------------
+
+namespace {
+
+/// A machine with one disk that the guest may write.
+MachineConfig writable_config(const TempFile& file, bool commit = false,
+                              u64 capacity = mym::disk::default_write_capacity) {
+    MachineConfig config = mymtest::small_config();
+    config.tier_policy = TierPolicy::interpreter_only;
+    mym::DiskConfig disk;
+    disk.path = file.path();
+    disk.commit = commit;
+    disk.write_capacity = capacity;
+    config.disks.push_back(disk);
+    return config;
+}
+
+/// Writes `bytes` at a sector, as a guest does, and returns the status.
+u8 write_at(Driver& driver, u64 at_sector, const std::vector<u8>& bytes) {
+    driver.machine.write_memory(Driver::data, bytes);
+    driver.request(mym::disk::request_write, at_sector, static_cast<u32>(bytes.size()), false);
+    return driver.peek<u8>(Driver::status_byte);
+}
+
+/// Reads `length` bytes at a sector, as a guest does.
+std::vector<u8> read_at(Driver& driver, u64 at_sector, u32 length) {
+    EXPECT_EQ(driver.read(at_sector, length), mym::disk::status_ok);
+    std::vector<u8> bytes(length);
+    driver.machine.read_memory(Driver::data, bytes);
+    return bytes;
+}
+
+/// The whole of a disk as the guest sees it.
+std::vector<u8> all_of(Driver& driver, u64 sectors) {
+    std::vector<u8> bytes;
+    for (u64 at = 0; at < sectors; ++at) {
+        const std::vector<u8> one = read_at(driver, at, 512);
+        bytes.insert(bytes.end(), one.begin(), one.end());
+    }
+    return bytes;
+}
+
+} // namespace
+
+// BEH-DEV-061, BEH-DEV-062, IMP-DISK-002: what the guest writes it reads
+// again, the rest is what the file holds, and the file is not changed.
+TEST(Disk, WhatTheGuestWritesGoesToTheDelta) {
+    const std::vector<u8> content = patterned(40);
+    const TempFile file(content);
+    Machine machine(writable_config(file));
+    Driver driver(machine);
+    EXPECT_EQ(driver.offered() & mym::disk::feature_read_only, 0u);
+    driver.start();
+
+    // A sector and a half... is not a request; a sector in the middle of a
+    // block is, and so are three that cross from one block into the next.
+    std::vector<u8> expected = content;
+    const auto put = [&](u64 at_sector, std::size_t sectors, u8 value) {
+        const std::vector<u8> bytes(sectors * 512, value);
+        EXPECT_EQ(write_at(driver, at_sector, bytes), mym::disk::status_ok);
+        std::copy(bytes.begin(), bytes.end(),
+                  expected.begin() + static_cast<std::ptrdiff_t>(at_sector * 512));
+    };
+    put(3, 1, 0xa1);
+    EXPECT_EQ(machine.disk(0).delta_blocks(), 1u);
+    put(14, 3, 0xb2); // sectors 14 and 15 are in block 1, sector 16 in block 2
+    EXPECT_EQ(machine.disk(0).delta_blocks(), 3u);
+    put(3, 1, 0xc3);   // over what was written before
+    put(24, 16, 0xd4); // two whole blocks
+    EXPECT_EQ(machine.disk(0).delta_blocks(), 5u);
+    EXPECT_EQ(all_of(driver, 40), expected);
+    // A read across blocks that are in the delta and blocks that are not.
+    EXPECT_EQ(read_at(driver, 0, 40 * 512), expected);
+    EXPECT_EQ(file.contents(), content) << "the file is as it was";
+
+    driver.request(mym::disk::request_flush, 0, 0, false);
+    EXPECT_EQ(driver.peek<u8>(Driver::status_byte), mym::disk::status_ok);
+    EXPECT_EQ(file.contents(), content) << "BEH-DEV-063: a flush reaches no file";
+}
+
+// BEH-DEV-060: a disk need not be whole blocks, and its last sectors are
+// written and read like any others.
+TEST(Disk, WritesTheLastSectorsOfADiskThatIsNotWholeBlocks) {
+    const std::vector<u8> content = patterned(11);
+    const TempFile file(content);
+    Machine machine(writable_config(file, true));
+    Driver driver(machine);
+    driver.start();
+    EXPECT_EQ(write_at(driver, 10, std::vector<u8>(512, 0x5a)), mym::disk::status_ok);
+    EXPECT_EQ(write_at(driver, 10, std::vector<u8>(1024, 0x5a)), mym::disk::status_io_error);
+    std::vector<u8> expected = content;
+    std::fill(expected.begin() + 10 * 512, expected.end(), u8{0x5a});
+    EXPECT_EQ(all_of(driver, 11), expected);
+    machine.commit_disk(0);
+    EXPECT_EQ(file.contents(), expected) << "and the file is no longer than it was";
+}
+
+// BEH-DEV-063: a write past the end or of part of a sector is an I/O error
+// and changes nothing.
+TEST(Disk, RefusesAWriteItCannotMake) {
+    const std::vector<u8> content = patterned(8);
+    const TempFile file(content);
+    Machine machine(writable_config(file));
+    Driver driver(machine);
+    driver.start();
+    EXPECT_EQ(write_at(driver, 8, std::vector<u8>(512, 1)), mym::disk::status_io_error);
+    EXPECT_EQ(write_at(driver, 7, std::vector<u8>(1024, 1)), mym::disk::status_io_error);
+    EXPECT_EQ(write_at(driver, 0, std::vector<u8>(100, 1)), mym::disk::status_io_error);
+    EXPECT_EQ(write_at(driver, ~u64{0}, std::vector<u8>(512, 1)), mym::disk::status_io_error);
+    EXPECT_EQ(write_at(driver, 8, {}), mym::disk::status_ok) << "nothing, at the very end";
+    EXPECT_EQ(machine.disk(0).delta_blocks(), 0u);
+    EXPECT_EQ(all_of(driver, 8), content);
+}
+
+// BEH-DEV-064: a delta holds no more blocks than the write capacity allows.
+// A write that would take it past that changes nothing; one to blocks it
+// already holds always succeeds.
+TEST(Disk, ADeltaGrowsNoFurtherThanItsCapacity) {
+    const std::vector<u8> content = patterned(64);
+    const TempFile file(content);
+    Machine machine(writable_config(file, false, 2 * mym::disk::block_size));
+    Driver driver(machine);
+    driver.start();
+
+    EXPECT_EQ(write_at(driver, 0, std::vector<u8>(3 * 4096, 7)), mym::disk::status_io_error)
+        << "three blocks at once";
+    EXPECT_EQ(machine.disk(0).delta_blocks(), 0u);
+    EXPECT_EQ(write_at(driver, 0, std::vector<u8>(512, 1)), mym::disk::status_ok);
+    EXPECT_EQ(write_at(driver, 40, std::vector<u8>(512, 2)), mym::disk::status_ok);
+    EXPECT_EQ(write_at(driver, 56, std::vector<u8>(512, 3)), mym::disk::status_io_error);
+    // One block it holds and one it does not: none of it is written.
+    EXPECT_EQ(write_at(driver, 7, std::vector<u8>(1024, 4)), mym::disk::status_io_error);
+    EXPECT_EQ(machine.disk(0).delta_blocks(), 2u);
+    EXPECT_EQ(write_at(driver, 1, std::vector<u8>(7 * 512, 5)), mym::disk::status_ok);
+    EXPECT_EQ(write_at(driver, 47, std::vector<u8>(512, 6)), mym::disk::status_ok);
+
+    std::vector<u8> expected = content;
+    std::fill_n(expected.begin(), 512, u8{1});
+    std::fill_n(expected.begin() + 512, 7 * 512, u8{5});
+    std::fill_n(expected.begin() + 40 * 512, 512, u8{2});
+    std::fill_n(expected.begin() + 47 * 512, 512, u8{6});
+    EXPECT_EQ(all_of(driver, 64), expected);
+
+    // No capacity at all: every write fails, and reads go on.
+    Machine none(writable_config(file, false, 0));
+    Driver other(none);
+    other.start();
+    EXPECT_EQ(write_at(other, 0, std::vector<u8>(512, 1)), mym::disk::status_io_error);
+    EXPECT_EQ(read_at(other, 0, 512), std::vector<u8>(content.begin(), content.begin() + 512));
+}
+
+// BEH-DEV-061, BEH-DEV-073: a reset of the machine, or of the device by its
+// driver, keeps what the guest wrote, as a reboot keeps what is on a disk.
+TEST(Disk, KeepsItsDeltaAcrossAReset) {
+    const TempFile file(patterned(8));
+    Machine machine(writable_config(file));
+    Driver driver(machine);
+    driver.start();
+    const std::vector<u8> written(512, 0x77);
+    ASSERT_EQ(write_at(driver, 5, written), mym::disk::status_ok);
+    machine.reset();
+    Driver again(machine);
+    again.start();
+    EXPECT_EQ(read_at(again, 5, 512), written);
+    again.set(reg_status, 0);
+    Driver third(machine);
+    third.start();
+    EXPECT_EQ(read_at(third, 5, 512), written);
+}
+
+// INT-CFG-005: a disk is read-only or may be committed, not both; its
+// capacity is whole blocks; and its file is opened for writing only if it
+// may be committed.
+TEST(Disk, IsConfiguredAsADiskCanBe) {
+    const TempFile file(patterned(8));
+    MachineConfig both = writable_config(file, true);
+    both.disks[0].read_only = true;
+    EXPECT_MYM_ERROR(Machine machine(both), ErrorCode::invalid_argument);
+    EXPECT_MYM_ERROR(Machine machine(writable_config(file, false, 4097)),
+                     ErrorCode::invalid_argument);
+    MachineConfig read_only = writable_config(file, false, 4097);
+    read_only.disks[0].read_only = true;
+    EXPECT_NO_THROW(Machine machine(read_only)) << "its capacity is not looked at";
+
+    // A file that cannot be written is a disk all the same, unless it is to
+    // be committed. Whoever may write any file is not asked.
+    std::filesystem::permissions(file.native(), std::filesystem::perms::owner_read);
+    const bool can_write_anyway = std::ofstream(file.native(), std::ios::app).is_open();
+    EXPECT_NO_THROW(Machine machine(writable_config(file)));
+    if (!can_write_anyway) {
+        EXPECT_MYM_ERROR(Machine machine(writable_config(file, true)), ErrorCode::host_failure);
+    }
+    std::filesystem::permissions(file.native(), std::filesystem::perms::owner_all);
+}
+
+// BEH-DEV-066, INT-DISK-001, IMP-DISK-003: a commit writes the delta into
+// the file and empties it, the guest sees no change, and it is made in any
+// state but after a fatal error.
+TEST(Disk, ACommitWritesTheDeltaIntoTheFile) {
+    const std::vector<u8> content = patterned(40);
+    const TempFile file(content);
+    Machine machine(writable_config(file, true, 4 * mym::disk::block_size));
+    Driver driver(machine);
+    driver.start();
+    machine.commit_disk(0);
+    EXPECT_EQ(file.contents(), content) << "an empty delta writes nothing";
+
+    std::vector<u8> expected = content;
+    ASSERT_EQ(write_at(driver, 9, std::vector<u8>(512, 0xe1)), mym::disk::status_ok);
+    ASSERT_EQ(write_at(driver, 30, std::vector<u8>(3 * 512, 0xe2)), mym::disk::status_ok);
+    std::fill_n(expected.begin() + 9 * 512, 512, u8{0xe1});
+    std::fill_n(expected.begin() + 30 * 512, 3 * 512, u8{0xe2});
+    EXPECT_EQ(file.contents(), content);
+    machine.commit_disk(0);
+    EXPECT_EQ(file.contents(), expected);
+    EXPECT_EQ(machine.disk(0).delta_blocks(), 0u);
+    EXPECT_EQ(all_of(driver, 40), expected) << "the guest sees what it saw";
+
+    // The capacity is all there again.
+    EXPECT_EQ(write_at(driver, 0, std::vector<u8>(4 * 4096, 0xe3)), mym::disk::status_ok);
+    EXPECT_MYM_ERROR(machine.commit_disk(1), ErrorCode::invalid_argument);
+
+    // After a power-off, which is when a frontend will want it.
+    mymtest::load_program(machine,
+                          {lui(t0, 0x100), lui(t1, 5), addi(t1, t1, 0x555), sw(t1, t0, 0), spin()});
+    machine.reset();
+    ASSERT_EQ(machine.run(100).reason, StopReason::power_off);
+    machine.commit_disk(0);
+    std::fill_n(expected.begin(), 4 * 4096, u8{0xe3});
+    EXPECT_EQ(file.contents(), expected);
+
+    // A disk that is not to be committed is not, and a read-only one has
+    // nothing to commit.
+    Machine other(writable_config(file));
+    EXPECT_MYM_ERROR(other.commit_disk(0), ErrorCode::invalid_state);
+    Machine read_only(config_with({&file}));
+    EXPECT_MYM_ERROR(read_only.commit_disk(0), ErrorCode::invalid_state);
+}
+
+// IMP-DISK-005: the state digest covers what the guest wrote to a disk, and
+// nothing of a disk it did not write to.
+TEST(Disk, TheStateDigestCoversTheDelta) {
+    const TempFile file(patterned(16));
+    const TempFile other_file(std::vector<u8>(16 * 512, 0x99));
+    Machine untouched(writable_config(file));
+    Machine same_but_for_the_file(writable_config(other_file));
+    EXPECT_EQ(untouched.digest(true), same_but_for_the_file.digest(true))
+        << "a disk file is an input, as an image is";
+
+    const auto digest_after = [&](u64 at_sector, u8 value) {
+        Machine machine(writable_config(file));
+        Driver driver(machine);
+        driver.start();
+        EXPECT_EQ(write_at(driver, at_sector, std::vector<u8>(512, value)), mym::disk::status_ok);
+        driver.set(reg_status, 0); // the device as it was; only the delta differs
+        return machine.digest(true);
+    };
+    EXPECT_EQ(digest_after(3, 1), digest_after(3, 1));
+    EXPECT_NE(digest_after(3, 1), digest_after(3, 2));
+    EXPECT_NE(digest_after(3, 1), digest_after(11, 1));
+}
+
+// --- Snapshots ---------------------------------------------------------------
+
+namespace {
+
+/// What a restore is told: the files, in order.
+MachineConfig host_with(std::initializer_list<const TempFile*> files, bool commit = false) {
+    MachineConfig host;
+    host.tier_policy = TierPolicy::interpreter_only;
+    for (const TempFile* const file : files) {
+        mym::DiskConfig disk;
+        disk.path = file->path();
+        disk.commit = commit;
+        host.disks.push_back(disk);
+    }
+    return host;
+}
+
+} // namespace
+
+// INT-SNAP-001, INT-SNAP-006, INT-SNAP-007, IMP-DISK-004, VER-DET-003: a
+// snapshot holds a disk's delta and its device, and a machine restored from
+// it beside the same file has the disk the original had. It holds no path.
+TEST(Disk, ASnapshotHoldsTheDeltaAndNotTheFile) {
+    const std::vector<u8> content = patterned(40);
+    const TempFile file(content);
+    const TempFile read_only_file(patterned(4));
+    MachineConfig config = writable_config(file, false, 8 * mym::disk::block_size);
+    mym::DiskConfig second;
+    second.path = read_only_file.path();
+    second.read_only = true;
+    config.disks.push_back(second);
+    Machine machine(config);
+    Driver driver(machine);
+    driver.start();
+    ASSERT_EQ(write_at(driver, 2, std::vector<u8>(512, 0x31)), mym::disk::status_ok);
+    ASSERT_EQ(write_at(driver, 20, std::vector<u8>(8 * 512, 0x32)), mym::disk::status_ok);
+    const std::vector<u8> seen = all_of(driver, 40);
+
+    const std::vector<u8> snapshot = machine.snapshot();
+    const std::string path = file.path();
+    EXPECT_EQ(std::search(snapshot.begin(), snapshot.end(), path.begin(), path.end()),
+              snapshot.end())
+        << "INT-SNAP-002: a path means nothing on another host";
+    EXPECT_EQ(machine.snapshot(), snapshot) << "taking one changes nothing";
+
+    const std::unique_ptr<Machine> copy =
+        Machine::restore(snapshot, host_with({&file, &read_only_file}));
+    EXPECT_EQ(copy->digest(true), machine.digest(true));
+    EXPECT_EQ(copy->disk(0).delta_blocks(), machine.disk(0).delta_blocks());
+    EXPECT_TRUE(copy->disk(1).config().read_only) << "the snapshot says which disks are";
+    EXPECT_EQ(copy->disk(0).config().write_capacity, 8 * mym::disk::block_size);
+    // The device is where its driver left it: the queue is ready, and the
+    // next request is the next.
+    Driver copied(*copy);
+    copied.offered_ = driver.offered_;
+    EXPECT_EQ(copied.get(reg_queue_ready), 1u);
+    EXPECT_EQ(all_of(copied, 40), seen);
+    EXPECT_EQ(copied.used_index(), driver.used_index() + 40);
+    EXPECT_EQ(write_at(copied, 0, std::vector<u8>(7 * 4096, 1)), mym::disk::status_io_error)
+        << "and its capacity is as much used";
+}
+
+// INT-SNAP-006, INT-DISK-003: a restore names a file for each disk, and one
+// that is not the file the snapshot was taken with is refused: by how many
+// there are, by its size, and by its digest. A commit makes a file another.
+TEST(Disk, ARestoreWantsTheFilesTheSnapshotWasTakenWith) {
+    const std::vector<u8> content = patterned(16);
+    const TempFile file(content);
+    Machine machine(writable_config(file, true));
+    Driver driver(machine);
+    driver.start();
+    ASSERT_EQ(write_at(driver, 1, std::vector<u8>(512, 0x41)), mym::disk::status_ok);
+    const std::vector<u8> snapshot = machine.snapshot();
+
+    EXPECT_MYM_ERROR(Machine::restore(snapshot, host_with({})), ErrorCode::disk_mismatch);
+    EXPECT_MYM_ERROR(Machine::restore(snapshot, host_with({&file, &file})),
+                     ErrorCode::disk_mismatch);
+    const TempFile shorter(patterned(8));
+    EXPECT_MYM_ERROR(Machine::restore(snapshot, host_with({&shorter})), ErrorCode::disk_mismatch);
+    std::vector<u8> altered = content;
+    altered[5000] ^= 1;
+    const TempFile other(altered);
+    EXPECT_MYM_ERROR(Machine::restore(snapshot, host_with({&other})), ErrorCode::disk_mismatch);
+    const TempFile same(content);
+    EXPECT_NO_THROW(Machine::restore(snapshot, host_with({&same})))
+        << "a copy of the file is the file";
+    MachineConfig missing = host_with({&file});
+    missing.disks[0].path += ".is-not-there";
+    EXPECT_MYM_ERROR(Machine::restore(snapshot, missing), ErrorCode::host_failure);
+
+    // Whoever restores says whether a disk may be committed.
+    {
+        const std::unique_ptr<Machine> copy = Machine::restore(snapshot, host_with({&same}, true));
+        copy->commit_disk(0);
+        EXPECT_NE(same.contents(), content);
+        EXPECT_MYM_ERROR(Machine::restore(snapshot, host_with({&same})),
+                         ErrorCode::disk_mismatch); // INT-DISK-003
+        // And the machine that committed knows its file is another now.
+        EXPECT_NO_THROW(Machine::restore(copy->snapshot(), host_with({&same})));
+    }
+    EXPECT_NO_THROW(Machine::restore(snapshot, host_with({&file})));
+}
+
+// INT-SNAP-007: a disk file that cannot be read fails the snapshot, and the
+// machine is as it was.
+TEST(Disk, ASnapshotFailsIfADiskFileCannotBeRead) {
+    const TempFile file(patterned(16));
+    Machine machine(writable_config(file));
+    std::filesystem::resize_file(file.native(), 4 * 512);
+    EXPECT_MYM_ERROR(machine.snapshot(), ErrorCode::host_failure);
+    EXPECT_EQ(machine.run(1).reason, StopReason::budget_exhausted);
+}
+
+// INT-SNAP-004, IMP-SNAP-004, IMP-DISK-004: a snapshot of a machine with a
+// disk, damaged anywhere in what it says of the disk, is refused or makes a
+// machine, and a machine it makes can be used.
+TEST(Disk, ADamagedSnapshotOfADiskIsRefusedOrMakesAMachine) {
+    const TempFile file(patterned(16));
+    Machine machine(writable_config(file, false, 4 * mym::disk::block_size));
+    Driver driver(machine);
+    driver.start();
+    ASSERT_EQ(write_at(driver, 1, std::vector<u8>(512, 0x51)), mym::disk::status_ok);
+    ASSERT_EQ(write_at(driver, 15, std::vector<u8>(512, 0x52)), mym::disk::status_ok);
+    const std::vector<u8> snapshot = machine.snapshot();
+
+    const auto try_restore = [&](const std::vector<u8>& bytes) {
+        try {
+            const std::unique_ptr<Machine> copy = Machine::restore(bytes, host_with({&file}));
+            Driver copied(*copy);
+            copied.set(reg_queue_notify, 0);
+            copy->step(0);
+            copy->digest(true);
+        } catch (const mym::Error& error) {
+            EXPECT_TRUE(error.code() == ErrorCode::invalid_snapshot ||
+                        error.code() == ErrorCode::disk_mismatch ||
+                        error.code() == ErrorCode::invalid_argument)
+                << error.what();
+        }
+    };
+    // The configuration's part: the section is the first, after the header.
+    const std::size_t configuration = mym::snapshot::header_size;
+    for (std::size_t at = configuration; at < configuration + 16 + 16 + 4 + 9; ++at) {
+        for (const u8 flip : {u8{0x01}, u8{0x80}, u8{0xff}}) {
+            std::vector<u8> damaged = snapshot;
+            damaged[at] ^= flip;
+            try_restore(damaged);
+        }
+    }
+    // The disk's section, but for the bytes of its blocks.
+    const u8 tag[] = {'V', 'I', 'R', 'T'};
+    const std::size_t section = static_cast<std::size_t>(
+        std::search(snapshot.begin(), snapshot.end(), std::begin(tag), std::end(tag)) -
+        snapshot.begin());
+    ASSERT_LT(section, snapshot.size());
+    for (std::size_t at = section; at < section + 16 + 102 + 48 + 8; ++at) {
+        for (const u8 flip : {u8{0x01}, u8{0x80}, u8{0xff}}) {
+            std::vector<u8> damaged = snapshot;
+            damaged[at] ^= flip;
+            try_restore(damaged);
+        }
+    }
+    // Its blocks out of order, and one outside the disk.
+    const std::size_t first_block = section + 16 + 102 + 48;
+    std::vector<u8> damaged = snapshot;
+    mym::store_le<u64>(damaged.data() + first_block, 3);
+    EXPECT_MYM_ERROR(Machine::restore(damaged, host_with({&file})), ErrorCode::invalid_snapshot);
+    damaged = snapshot;
+    mym::store_le<u64>(damaged.data() + first_block + 8 + 4096, 2);
+    EXPECT_MYM_ERROR(Machine::restore(damaged, host_with({&file})), ErrorCode::invalid_snapshot);
+    damaged = snapshot;
+    mym::store_le<u64>(damaged.data() + first_block - 8, 5);
+    EXPECT_MYM_ERROR(Machine::restore(damaged, host_with({&file})), ErrorCode::invalid_snapshot);
+    // As it was written, it is a snapshot.
+    EXPECT_NO_THROW(Machine::restore(snapshot, host_with({&file})));
+}
+
+// IMP-DISK-006: the digest a disk file is known by is SHA-256, as the
+// standard's own examples give it, however the bytes arrive.
+TEST(Disk, DigestsWithSha256) {
+    const auto hex = [](const mym::Sha256::Value& value) {
+        std::string text;
+        for (const u8 byte : value) {
+            text += "0123456789abcdef"[byte >> 4];
+            text += "0123456789abcdef"[byte & 15];
+        }
+        return text;
+    };
+    mym::Sha256 empty;
+    EXPECT_EQ(hex(empty.finish()),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    mym::Sha256 abc;
+    abc.add(reinterpret_cast<const u8*>("abc"), 3);
+    EXPECT_EQ(hex(abc.finish()),
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    // A million of the letter a, in pieces that fit a block in no way.
+    mym::Sha256 million;
+    const std::vector<u8> letters(1000, 'a');
+    for (std::size_t added = 0, piece = 1; added < 1'000'000; piece = piece % 997 + 1) {
+        const std::size_t count = std::min(piece, 1'000'000 - added);
+        million.add(letters.data(), count);
+        added += count;
+    }
+    EXPECT_EQ(hex(million.finish()),
+              "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 }

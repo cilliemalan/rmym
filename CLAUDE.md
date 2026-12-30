@@ -148,6 +148,9 @@ wrong between harts goes wrong rarely.
   descriptor and announces what the device will write to RAM (IMP-VIO-001 to
   003). A model is handed buffers that were checked, and adds nothing to the
   path of an instruction but the store that notifies it (BEH-DEV-065).
+- The guest never changes a disk file (BEH-DEV-061): its writes go to the
+  delta, and `Disk::commit` is the one place a disk file is written. A write
+  happens whole or not at all.
 - A failure of the host under a device is never shown to the guest
   (BEH-DEV-067): the model reports it, and the slice ends with the host
   error.

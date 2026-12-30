@@ -28,6 +28,27 @@ constexpr bool fits_enum(std::uint32_t value) noexcept {
     return value <= 0x7fff'ffffu;
 }
 
+/// The path of a disk file as it comes in a payload: UTF-8, with no NUL in
+/// it, and not empty.
+bool is_path(std::span<const std::uint8_t> bytes) noexcept {
+    return !bytes.empty() && std::memchr(bytes.data(), 0, bytes.size()) == nullptr;
+}
+
+/// The disks of a configuration, from paths and flags that outlive it.
+std::vector<mym_disk_config> disks_of(const std::vector<std::string>& paths,
+                                      const std::vector<std::uint32_t>& flags,
+                                      const std::vector<std::uint64_t>& capacities) {
+    std::vector<mym_disk_config> disks;
+    for (std::size_t index = 0; index < paths.size(); ++index) {
+        mym_disk_config disk{};
+        disk.path = paths[index].c_str();
+        disk.flags = flags[index];
+        disk.write_capacity = index < capacities.size() ? capacities[index] : 0;
+        disks.push_back(disk);
+    }
+    return disks;
+}
+
 Bytes status_only(mym_status status) {
     Bytes reply;
     Writer(reply).u32(static_cast<std::uint32_t>(status));
@@ -91,10 +112,32 @@ mym_status Session::create(std::span<const std::uint8_t> payload) {
     config.ram_mib = reader.u64();
     const std::uint32_t tier_policy = reader.u32();
     config.jit_threads = reader.u32();
+    // The disks: how many, and for each its write capacity, its flags and
+    // its path. The count is checked before it is used as one.
+    const std::uint32_t disk_count = reader.u32();
+    const std::uint32_t zero = reader.u32();
+    if (!reader.ok() || disk_count > MYM_MAX_DISKS || zero != 0) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    std::vector<std::string> paths;
+    std::vector<std::uint32_t> flags;
+    std::vector<std::uint64_t> capacities;
+    for (std::uint32_t index = 0; index < disk_count; ++index) {
+        capacities.push_back(reader.u64());
+        flags.push_back(reader.u32());
+        const std::span<const std::uint8_t> path = reader.bytes(reader.u32());
+        if (!reader.ok() || !is_path(path)) {
+            return MYM_ERROR_INVALID_ARGUMENT;
+        }
+        paths.emplace_back(path.begin(), path.end());
+    }
     if (!reader.complete() || !fits_enum(tier_policy)) {
         return MYM_ERROR_INVALID_ARGUMENT;
     }
     config.tier_policy = static_cast<mym_tier_policy>(tier_policy);
+    const std::vector<mym_disk_config> disks = disks_of(paths, flags, capacities);
+    config.disks = disks.data();
+    config.disk_count = disk_count;
     if (created_) {
         return MYM_ERROR_INVALID_STATE; // INT-PROTO-009
     }
@@ -132,6 +175,13 @@ mym_status Session::restore(std::span<const std::uint8_t> payload) {
     }
     Bytes snapshot;
     snapshot.swap(restoring_);
+    std::vector<std::string> paths;
+    std::vector<std::uint32_t> flags;
+    paths.swap(restoring_paths_);
+    flags.swap(restoring_flags_);
+    const std::vector<mym_disk_config> disks = disks_of(paths, flags, {});
+    config.disks = disks.data();
+    config.disk_count = static_cast<std::uint32_t>(disks.size());
     mym_machine* machine = nullptr;
     const mym_status status =
         mym_machine_restore(&config, snapshot.data(), snapshot.size(), &machine);
@@ -141,6 +191,27 @@ mym_status Session::restore(std::span<const std::uint8_t> payload) {
         created_ = true;
     }
     return status;
+}
+
+/// Names the file of the next disk of the snapshot being restored
+/// (INT-SNAP-006), ahead of the piece that is its last.
+mym_status Session::restore_disk(std::span<const std::uint8_t> payload) {
+    Reader reader(payload);
+    const std::uint32_t flags = reader.u32();
+    const std::span<const std::uint8_t> path = reader.rest();
+    // Whether a disk is read-only is the snapshot's to say.
+    if (!reader.ok() || (flags & ~MYM_DISK_COMMIT) != 0 || !is_path(path)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    if (created_) {
+        return MYM_ERROR_INVALID_STATE; // INT-PROTO-009
+    }
+    if (restoring_paths_.size() >= MYM_MAX_DISKS) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    restoring_paths_.emplace_back(path.begin(), path.end());
+    restoring_flags_.push_back(flags);
+    return MYM_OK;
 }
 
 Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload) {
@@ -176,6 +247,9 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
     }
     if (message == Type::restore) {
         return status_only(restore(payload));
+    }
+    if (message == Type::restore_disk) {
+        return status_only(restore_disk(payload));
     }
     if (message == Type::request_stop) {
         return status_only(reader.complete() ? request_stop() : MYM_ERROR_INVALID_ARGUMENT);
@@ -381,9 +455,17 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
             return mym_machine_snapshot_read(machine, buffer, room, &size);
         });
     }
+    case Type::disk_commit: {
+        const std::uint32_t disk = reader.u32();
+        if (!reader.complete()) {
+            return malformed();
+        }
+        return status_only(mym_machine_disk_commit(machine, disk));
+    }
     case Type::hello:
     case Type::create:
     case Type::restore:
+    case Type::restore_disk:
     case Type::request_stop:
         break; // handled above
     }

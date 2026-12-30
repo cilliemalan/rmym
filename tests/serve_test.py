@@ -13,7 +13,7 @@ import sys
 import threading
 
 MAGIC = 0x314D594D
-VERSION = 1
+VERSION = 2
 MAX_PAYLOAD = 256 << 20
 REPLY = 1
 
@@ -127,7 +127,7 @@ class Child:
         """The handshake and a machine."""
         status, _ = self.call(HELLO, struct.pack("<II", MAGIC, VERSION))
         if status == OK:
-            status, _ = self.call(CREATE, struct.pack("<IIQII", 1, 100, ram_mib, 0, 0))
+            status, _ = self.call(CREATE, struct.pack("<IIQIIII", 1, 100, ram_mib, 0, 0, 0, 0))
         if status != OK:
             raise ValueError(f"cannot start: status {status}")
 
@@ -190,7 +190,7 @@ class Tests:
     # INT-GEN-001, INT-PROTO-009, INT-PROTO-012: a whole run through the protocol.
     def runs_a_guest(self, child):
         child.start()
-        status, _ = child.call(CREATE, struct.pack("<IIQII", 1, 100, 1, 0, 0))
+        status, _ = child.call(CREATE, struct.pack("<IIQIIII", 1, 100, 1, 0, 0, 0, 0))
         self.check("a second machine is refused", status == INVALID_STATE, status)
         status, _ = child.call(LOAD_RAW, struct.pack("<Q", RAM_BASE) + hello_program(7))
         self.check("load a raw image", status == OK, status)
@@ -242,7 +242,7 @@ class Tests:
             self.check("and makes no machine yet", status == INVALID_STATE, status)
             status, _ = other.call(RESTORE, struct.pack("<IIII", 0, 0, 1, 0) + snapshot[half:])
             self.check("the last piece makes the machine", status == OK, status)
-            status, _ = other.call(CREATE, struct.pack("<IIQII", 1, 100, 1, 0, 0))
+            status, _ = other.call(CREATE, struct.pack("<IIQIIII", 1, 100, 1, 0, 0, 0, 0))
             self.check("which is the process's one machine", status == INVALID_STATE, status)
             status, rest = other.call(RUN, struct.pack("<Q", 1000))
             reason, _, code, _, _ = struct.unpack("<IIIIQ", rest)

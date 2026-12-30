@@ -10,6 +10,7 @@
 //                                                    RAM the queue is in
 #include "../temp_file.hpp"
 
+#include "core/devices/disk.hpp"
 #include "core/devices/virtio.hpp"
 #include "core/error.hpp"
 #include "core/machine.hpp"
@@ -56,7 +57,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     mym::MachineConfig config;
     config.ram_mib = 1;
     config.tier_policy = mym::TierPolicy::interpreter_only;
-    config.disks.push_back(mym::DiskConfig{disk_file().path()});
+    mym::DiskConfig disk;
+    disk.path = disk_file().path();
+    disk.write_capacity = 16 * mym::disk::block_size;
+    config.disks.push_back(disk);
     mym::Machine machine(config);
 
     // What an honest driver does first: a queue of eight, its three parts a

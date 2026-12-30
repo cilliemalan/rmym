@@ -38,6 +38,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     mymcli::protocol::Writer(machine).u64(1);
     mymcli::protocol::Writer(machine).u32(0);
     mymcli::protocol::Writer(machine).u32(0);
+    mymcli::protocol::Writer(machine).u64(0); // no disks
     if (session.handle(static_cast<std::uint16_t>(Type::create), machine) !=
         std::vector<std::uint8_t>{0, 0, 0, 0}) {
         std::abort(); // the fuzzer would be fuzzing a session with no machine

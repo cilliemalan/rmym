@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <mutex>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace mymcli {
@@ -40,6 +41,7 @@ public:
 private:
     mym_status create(std::span<const std::uint8_t> payload);
     mym_status restore(std::span<const std::uint8_t> payload);
+    mym_status restore_disk(std::span<const std::uint8_t> payload);
 
     bool greeted_ = false;
     bool finished_ = false;
@@ -47,6 +49,9 @@ private:
     bool created_ = false;
     /// The pieces of a snapshot received so far, for restore.
     std::vector<std::uint8_t> restoring_;
+    /// The disk files named so far for it, in order: a path and its flags.
+    std::vector<std::string> restoring_paths_;
+    std::vector<std::uint32_t> restoring_flags_;
     /// Guards the pointer, not the machine: request_stop reads it from
     /// another thread.
     std::mutex machine_mutex_;

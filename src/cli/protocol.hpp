@@ -14,7 +14,7 @@ namespace mymcli::protocol {
 
 /// "MYM1", as the bytes of a little-endian 32-bit value.
 inline constexpr std::uint32_t magic = 0x314d'594d;
-inline constexpr std::uint32_t version = 1;
+inline constexpr std::uint32_t version = 2;
 
 inline constexpr std::size_t header_size = 12;
 /// The longest payload a request may have. An image larger than this is
@@ -57,10 +57,12 @@ enum class Type : std::uint16_t {
     snapshot = 27,
     snapshot_read = 28,
     restore = 29,
+    disk_commit = 30,
+    restore_disk = 31,
 };
 
 /// The last message type there is.
-inline constexpr Type last_type = Type::restore;
+inline constexpr Type last_type = Type::restore_disk;
 
 struct Header {
     std::uint32_t length = 0;
@@ -102,6 +104,19 @@ public:
 
     std::uint32_t u32() noexcept { return take<std::uint32_t>(); }
     std::uint64_t u64() noexcept { return take<std::uint64_t>(); }
+
+    /// The next `count` bytes; none, and a failed reader, if there are
+    /// fewer.
+    std::span<const std::uint8_t> bytes(std::size_t count) noexcept {
+        if (rest_.size() < count) {
+            ok_ = false;
+            rest_ = {};
+            return {};
+        }
+        const std::span<const std::uint8_t> taken = rest_.first(count);
+        rest_ = rest_.subspan(count);
+        return taken;
+    }
 
     /// Everything not yet read.
     std::span<const std::uint8_t> rest() noexcept {

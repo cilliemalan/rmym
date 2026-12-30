@@ -424,8 +424,7 @@ by the end of the slice ([ADR-0003](../adr/0003-harts-run-on-parallel-host-threa
 
 ## Virtio and disks
 
-Built in part: the transport and a disk that is read-only. The delta, the
-commit and a disk's part of a snapshot are to come. The decisions are in
+Built. The decisions are in
 [ADR-0010](../adr/0010-a-disk-is-a-raw-file-and-a-delta.md) and
 [ADR-0011](../adr/0011-a-disk-completes-a-request-at-the-notification.md).
 
@@ -463,9 +462,9 @@ commit and a disk's part of a snapshot are to come. The decisions are in
   the queue's state, what INT-SNAP-006 lists, and the delta's blocks in
   rising order. `load` refuses a block outside the disk, one out of order or
   twice, and more blocks than the capacity allows (IMP-SNAP-004).
-- **IMP-DISK-005** The state digest of a machine covers each delta, as block
-  numbers and contents in rising order, so that tiers, hosts and runs are
-  compared on what they wrote to a disk. It does not cover the disk files,
+- **IMP-DISK-005** The state digest of a machine, when it is asked to cover
+  RAM, covers each delta too, as block numbers and contents in rising order,
+  so that tiers, hosts and runs are compared on what they wrote to a disk. It does not cover the disk files,
   which are inputs, as images are.
 - **IMP-DISK-006** SHA-256, for the digest of a disk file, is implemented in
   `mymcore`: it is small, and the core takes on no library for it.
@@ -486,15 +485,26 @@ JIT's. The device counts for itself how far it has come in both rings; it
 never takes the guest's word for what it has used.
 
 `Disk` in `src/core/devices/disk.cpp` is the one model. Its file is a
-`host::File` (`src/core/host/file.hpp`), which so far opens for reading,
-knows its size and reads at an offset. A host that fails a read makes the
+`host::File` (`src/core/host/file.hpp`). Its delta is a map, ordered by
+block number, of blocks of 4 KiB: a read takes each block from the delta if
+it is there and from the file if not, and a write first makes sure that it
+can happen whole (that the capacity allows the blocks it adds, and that the
+host can supply what the file holds of a block written only in part) and
+only then changes anything. `Disk::commit` is the one place a disk file is
+written. A host that fails a read makes the
 model say so; the transport then sets a flag of the machine's and ends the
 hart's burst, and `Machine::run_hart` ends the slice with the host error
 (BEH-DEV-067), as it ends one for the power device.
 
-A machine's disks are in its configuration in the core
-(`MachineConfig::disks`), which is how the tests make one; the C API and
-the command line have no way to yet.
+In a snapshot the configuration's section says how many disks there are,
+and of each whether it is read-only and what its capacity is; a `VIRT`
+section for each occupied slot, after the power device's, holds the
+transport's registers and queues and then what the device adds, which for a
+disk is its size, the SHA-256 of its file (`src/core/sha256.cpp`) and the
+blocks of its delta. `Machine::restore` is told the files in the
+configuration it is given for the host's choices, makes the machine with
+them, and each disk then checks its own file against its section. The
+command line has no way to give a machine a disk yet.
 
 ## Container runs
 
@@ -564,8 +574,9 @@ As built, the format is in `src/core/snapshot.hpp`: a header that names the
 format's version and the mym that wrote it, then sections, each a tag, a size
 and fields of fixed widths: the configuration, the machine's own state and
 its images, one for each hart, one for each device that has state (the PLIC,
-the UART and the power device; the CLINT's is in the harts), one for each run
-of RAM that holds anything, and an end. They come in that order and a reader
+the UART, the power device and each virtio-mmio slot that holds a device;
+the CLINT's is in the harts), one for each run of RAM that holds anything,
+and an end. They come in that order and a reader
 takes them in it: a section it does not expect, one longer or shorter than
 its fields, or anything after the end is refused. The format's version
 changes whenever a section's layout does, and a reader refuses any version
@@ -703,12 +714,12 @@ The work, in order, each step with its requirements and tests:
 1. The specification and the decision records (ADR-0010, ADR-0011,
    ADR-0012). Done.
 2. The virtio-mmio transport and the disk, read-only, with a fuzzing target
-   for the queue. Done, in the core: a machine is given a disk only by
-   `MachineConfig`, and one that has a disk refuses to be snapshotted until
-   step 3. No Linux has driven the disk yet; that is step 4's test.
+   for the queue. Done. No Linux has driven the disk yet; that is step 4's
+   test.
 3. The delta and writes, the disks of the configuration, the snapshot
    sections and the restore that names the files again, and the commit, in
-   the C API and the control protocol.
+   the C API and the control protocol. Done. The snapshot format is version
+   2 and the control protocol version 2.
 4. `mym run --disk`, and the Linux boot test mounting a disk and writing to
    it.
 5. The reader of container images and the EROFS writer, `mym image flatten`,

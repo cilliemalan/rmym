@@ -52,6 +52,8 @@ typedef enum mym_status {
     MYM_ERROR_INVALID_SNAPSHOT = 8,
     /* The host failed an operation on a disk file. */
     MYM_ERROR_HOST_FAILURE = 9,
+    /* A disk file is not the one a snapshot was taken with. */
+    MYM_ERROR_DISK_MISMATCH = 10,
 
     /* Not a status. Keeps the enum 32 bits wide as values are added. */
     MYM_STATUS_MAX_ENUM = 0x7fffffff
@@ -78,6 +80,37 @@ typedef enum mym_tier_policy {
     MYM_TIER_POLICY_MAX_ENUM = 0x7fffffff
 } mym_tier_policy;
 
+/* What a disk is: bits of mym_disk_config.flags. */
+/* The guest may only read the disk. It has no delta. */
+#define MYM_DISK_READ_ONLY 1u
+/* The disk may be committed. Its file is then opened for writing as well. */
+#define MYM_DISK_COMMIT 2u
+
+/* The most disks a machine may have. */
+#define MYM_MAX_DISKS 4u
+
+/*
+ * A disk of a machine: a virtio block device that holds the bytes of a disk
+ * file, a raw file of the host whose size is a whole number of 512-byte
+ * sectors. The guest never changes the file. What it writes goes to the
+ * disk's delta, which the machine holds in memory until
+ * mym_machine_disk_commit writes it into the file. Nothing else may write
+ * the file while a machine has it.
+ */
+typedef struct mym_disk_config {
+    /* The disk file. UTF-8 on every host, NUL-terminated. */
+    const char* path;
+    /* MYM_DISK_READ_ONLY or MYM_DISK_COMMIT, or neither; not both. */
+    uint32_t flags;
+    /*
+     * How many bytes the guest may write before a commit: a whole number of
+     * 4096-byte blocks, counted as the blocks written to. A write past it
+     * fails in the guest as an I/O error. 0 is the default, 1 GiB. Not looked
+     * at for a read-only disk.
+     */
+    uint64_t write_capacity;
+} mym_disk_config;
+
 /*
  * What a machine is created from. It cannot change afterwards.
  *
@@ -99,6 +132,13 @@ typedef struct mym_machine_config {
     /* Background compilation threads, of which at most 16 are started; 0
        derives it from the host. Default 0. */
     uint32_t jit_threads;
+    /*
+     * The disks, which the guest finds in the first virtio-mmio slots in this
+     * order, so that the first is its /dev/vda. At most MYM_MAX_DISKS.
+     * Default none. The array and its paths need only last for the call.
+     */
+    const mym_disk_config* disks;
+    uint32_t disk_count;
 } mym_machine_config;
 
 /* Sets every field of *config to its default. NULL is allowed. */
@@ -108,7 +148,9 @@ MYM_API void mym_machine_config_init(mym_machine_config* config);
  * Creates a machine from *config, or from the defaults if config is NULL, and
  * stores it in *out. On failure *out is set to NULL and nothing is created:
  * MYM_ERROR_INVALID_ARGUMENT if a field is out of range, MYM_ERROR_UNSUPPORTED
- * if this build cannot provide what is asked. Release with mym_machine_destroy.
+ * if this build cannot provide what is asked, MYM_ERROR_HOST_FAILURE if a
+ * disk file cannot be opened, and MYM_ERROR_INVALID_IMAGE if one is empty or
+ * not whole sectors. Release with mym_machine_destroy.
  */
 MYM_API mym_status mym_machine_create(const mym_machine_config* config, mym_machine** out);
 
@@ -193,6 +235,21 @@ MYM_API mym_status mym_machine_set_command_line(mym_machine* machine, const char
  * in any state, including after power-off. UART output not yet read is kept.
  */
 MYM_API mym_status mym_machine_reset(mym_machine* machine);
+
+/*
+ * Commits a disk, named by its place in the configuration from 0: writes its
+ * delta into its disk file, has the host make that durable, and empties the
+ * delta. The guest sees no change. Allowed between slices in any state but
+ * after a fatal error, after a power-off in particular.
+ *
+ * Fails with MYM_ERROR_INVALID_ARGUMENT for a disk the machine does not
+ * have, with MYM_ERROR_INVALID_STATE for one that was not configured with
+ * MYM_DISK_COMMIT, and with MYM_ERROR_HOST_FAILURE if the host fails, in
+ * which case the delta is whole and the commit can be made again. A snapshot
+ * taken before a commit can no longer be restored with the file as the
+ * commit left it.
+ */
+MYM_API mym_status mym_machine_disk_commit(mym_machine* machine, uint32_t disk);
 
 /* ---- Running ------------------------------------------------------------- */
 
@@ -393,7 +450,9 @@ MYM_API mym_status mym_machine_trace_read(mym_machine* machine, void* buffer, si
 /*
  * Snapshots. A snapshot is the complete state of a machine: its
  * configuration, its images, its harts, RAM and devices, UART bytes not yet
- * read among them. It holds nothing derived, such as compiled code, and
+ * read among them. Of a disk it holds the delta and a SHA-256 digest of the
+ * disk file, for which the file is read whole, and neither the file nor its
+ * path. It holds nothing derived, such as compiled code, and
  * nothing that is the caller's and not the machine's: the trace, breakpoints
  * and a pending mym_machine_request_stop are not in it. It is portable
  * between hosts, and is to be read by the version of mym that wrote it.
@@ -405,7 +464,8 @@ MYM_API mym_status mym_machine_trace_read(mym_machine* machine, void* buffer, si
  * up to `capacity` of them, and stores how many in *size: none once it has
  * all been read, when the machine no longer holds it. Taking a snapshot does
  * not change the machine. It fails with MYM_ERROR_INVALID_STATE after a
- * fatal error.
+ * fatal error or a host error, and with MYM_ERROR_HOST_FAILURE if a disk
+ * file cannot be read.
  */
 MYM_API mym_status mym_machine_snapshot(mym_machine* machine, uint64_t* size);
 MYM_API mym_status mym_machine_snapshot_read(mym_machine* machine, void* buffer, size_t capacity,
@@ -416,8 +476,13 @@ MYM_API mym_status mym_machine_snapshot_read(mym_machine* machine, void* buffer,
  * a machine of one hart then goes on exactly as the original would have. The
  * snapshot says how many harts and how much RAM the machine has and what a
  * tick is. `config` says the rest, which is no part of a machine's state: the
- * tier policy and the JIT threads; its other fields are ignored, and NULL
- * means the defaults.
+ * tier policy and the JIT threads, and the disk files: `disks` names a file
+ * for each disk of the snapshot, in order, with MYM_DISK_COMMIT in its flags
+ * if it may be committed. Whether a disk is read-only and its write capacity
+ * are the snapshot's. The other fields are ignored, and NULL means the
+ * defaults and no disks. Files that are not as many as the snapshot's disks,
+ * or are not the files the snapshot was taken with, by their size and their
+ * digest, fail with MYM_ERROR_DISK_MISMATCH.
  *
  * The snapshot is not trusted. One that is malformed, or holds a state no
  * machine could be in, fails with MYM_ERROR_INVALID_SNAPSHOT, and one whose

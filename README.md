@@ -58,9 +58,10 @@ and floating-point code at about four times
 figures).
 
 Still to come: an AArch64 backend for the JIT; and the devices a Linux desktop
-needs (milestone 5): disks, which are specified and are being built first, the
-framebuffer, input, networking, audio and a real-time clock. On the disks,
-`mym` is to run an OCI container image directly
+needs (milestone 5): the framebuffer, input, networking, audio and a real-time
+clock. A machine already has disks, through the C API and the control
+protocol, though `mym run` cannot give it one yet; on them `mym` is to run an
+OCI container image directly
 ([`docs/design/disks-and-containers.md`](docs/design/disks-and-containers.md)).
 
 ## Building

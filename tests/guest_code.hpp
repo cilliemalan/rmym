@@ -9,6 +9,7 @@
 #include "core/machine.hpp"
 #include "core/platform.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <initializer_list>
@@ -257,6 +258,87 @@ struct TestMachine {
     mym::Machine machine;
     mym::Hart& hart;
 };
+
+/// Where disk_guest keeps what it gives the disk, from the start of RAM.
+inline constexpr mym::u64 disk_guest_data = 0x2'0000;
+
+/// A guest that makes one request of the disk in the first virtio-mmio slot
+/// and powers off with the status the disk answered with as its exit code
+/// (0 is success). It is a driver in two dozen instructions: it brings the
+/// device up with a queue of eight at `disk_guest_data` from the start of
+/// RAM, where disk_guest_request has laid out the request, and notifies it.
+inline std::vector<mym::u8> disk_guest() {
+    using namespace rv;
+    return bytes_of({
+        auipc(s1, 0x20),  // the queue: disk_guest_data
+        lui(s0, 0x10001), // the slot
+        li(t0, 1),
+        sw(t0, s0, 0x70), // status: acknowledged
+        li(t0, 3),
+        sw(t0, s0, 0x70), // ... and a driver
+        li(t0, 1),
+        sw(t0, s0, 0x24), // the upper half of the features
+        sw(t0, s0, 0x20), // version 1, and nothing else
+        li(t0, 11),
+        sw(t0, s0, 0x70),   // features agreed
+        sw(zero, s0, 0x30), // queue 0
+        li(t0, 8),
+        sw(t0, s0, 0x38), // of eight
+        lui(t2, 1),
+        sw(s1, s0, 0x80), // the descriptors
+        add(t1, s1, t2),
+        sw(t1, s0, 0x90), // the ring of what is available, a page on
+        add(t1, t1, t2),
+        sw(t1, s0, 0xa0), // the ring of what is used, a page further
+        li(t0, 1),
+        sw(t0, s0, 0x44), // ready
+        li(t0, 15),
+        sw(t0, s0, 0x70),   // the driver is ready
+        sw(zero, s0, 0x50), // notify queue 0: the request is carried out here
+        lui(t2, 6),
+        add(t1, s1, t2),
+        lbu(a0, t1, 0), // the status
+        slli(a0, a0, 16),
+        lui(t1, 3),
+        addi(t1, t1, 0x333),
+        op(0, 6, a0, a0, t1), // or: power off with that code
+        lui(t0, 0x100),
+        sw(a0, t0, 0),
+        spin(),
+    });
+}
+
+/// What disk_guest gives the disk, to be loaded at `disk_guest_data` from
+/// the start of RAM: a queue with one request available, of the given type,
+/// at the given sector. Its data is at 0x5000 from there: `data` for a
+/// write, room for `data.size()` bytes for a read. Its status, at 0x6000,
+/// starts as what no disk answers.
+inline std::vector<mym::u8> disk_guest_request(mym::u32 type, mym::u64 sector,
+                                               const std::vector<mym::u8>& data) {
+    const mym::u64 base = ram_base + disk_guest_data;
+    std::vector<mym::u8> blob(0x6001);
+    const auto describe = [&](std::size_t index, mym::u64 address, mym::u32 length, mym::u16 flags,
+                              mym::u16 next) {
+        mym::u8* const at = blob.data() + 16 * index;
+        mym::store_le<mym::u64>(at, address);
+        mym::store_le<mym::u32>(at + 8, length);
+        mym::store_le<mym::u16>(at + 12, flags);
+        mym::store_le<mym::u16>(at + 14, next);
+    };
+    const bool device_writes = type == 0;
+    describe(0, base + 0x4000, 16, 1, 1);
+    describe(1, base + 0x5000, static_cast<mym::u32>(data.size()),
+             static_cast<mym::u16>(device_writes ? 3 : 1), 2);
+    describe(2, base + 0x6000, 1, 2, 0);
+    mym::store_le<mym::u16>(blob.data() + 0x1002, 1); // one chain is available: 0
+    mym::store_le<mym::u32>(blob.data() + 0x4000, type);
+    mym::store_le<mym::u64>(blob.data() + 0x4008, sector);
+    if (!device_writes) {
+        std::copy(data.begin(), data.end(), blob.begin() + 0x5000);
+    }
+    blob[0x6000] = 0xee;
+    return blob;
+}
 
 /// Builds Sv39 page tables in guest RAM for tests. Tables are taken in turn
 /// from `next_table` on; the first is the root.

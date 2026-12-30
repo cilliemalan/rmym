@@ -63,6 +63,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | BEH-DEV-060 to 073 | 1, 4, 5 from milestone 5 | The disks and the virtio transport: as a guest drives them in the unit tests, hostile queues by a fuzzing target, and a disk that Linux mounts and writes. |
 | INT-CFG-005, INT-DISK, INT-SNAP-006, 007, INT-CLI-007 | 1, 5 from milestone 5 | The disks, from outside the machine. |
 | IMP-VIO, IMP-DISK | 1, 4 from milestone 5 | |
+| INT-DISK-002 | review | A host that fails to write a file it opened for writing cannot be arranged in a test on every host. The code that reports it is a few lines of `Disk::commit`. |
 | INT-CTR, INT-CLI-008, 009 | 1, 5 from milestone 5 | Container runs are no milestone's, and are not built yet: each is tested as it is built, by the flattening in the unit tests and by the container test (VER-SYS-005). |
 | IMP-CTR | 1, 4 from milestone 5 | With them. |
 | INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 5 | The framebuffer. |

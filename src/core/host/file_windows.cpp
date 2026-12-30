@@ -11,7 +11,7 @@
 
 namespace mym::host {
 
-File::File(const std::string& path) {
+File::File(const std::string& path, bool writable) {
     // The path is UTF-8 on every host (INT-CFG-005); Windows wants UTF-16.
     std::wstring wide;
     if (!path.empty()) {
@@ -27,9 +27,10 @@ File::File(const std::string& path) {
         wide.resize(static_cast<std::size_t>(count));
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), size, wide.data(), count);
     }
-    const HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ,
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const DWORD access = writable ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
+    const HANDLE handle =
+        CreateFileW(wide.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
         throw Error(ErrorCode::host_failure, "a disk file cannot be opened");
     }
@@ -65,6 +66,31 @@ bool File::read_at(u64 offset, u8* buffer, std::size_t length) const noexcept {
         length -= count;
     }
     return true;
+}
+
+bool File::write_at(u64 offset, const u8* buffer, std::size_t length) noexcept {
+    if (offset > size_ || length > size_ - offset) {
+        return false;
+    }
+    while (length != 0) {
+        OVERLAPPED at{};
+        at.Offset = static_cast<DWORD>(offset);
+        at.OffsetHigh = static_cast<DWORD>(offset >> 32);
+        const DWORD wanted = static_cast<DWORD>(std::min<std::size_t>(length, DWORD{1} << 30));
+        DWORD count = 0;
+        if (WriteFile(static_cast<HANDLE>(handle_), buffer, wanted, &count, &at) == 0 ||
+            count == 0) {
+            return false;
+        }
+        buffer += count;
+        offset += count;
+        length -= count;
+    }
+    return true;
+}
+
+bool File::sync() noexcept {
+    return FlushFileBuffers(static_cast<HANDLE>(handle_)) != 0;
 }
 
 } // namespace mym::host

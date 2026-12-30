@@ -30,6 +30,9 @@ MachineConfig validated(const MachineConfig& config) {
     if (config.disks.size() > platform::max_disks) { // BEH-DEV-060
         throw Error(ErrorCode::invalid_argument, "there are too many disks");
     }
+    for (const DiskConfig& disk : config.disks) {
+        Disk::validate(disk); // INT-CFG-005
+    }
     switch (config.tier_policy) {
     case TierPolicy::automatic:
     case TierPolicy::interpreter_only:
@@ -1070,6 +1073,16 @@ RunResult Machine::step(u32 hart) {
 
 // --- Devices --------------------------------------------------------------------
 
+void Machine::commit_disk(u32 disk) {
+    if (disk >= disks_.size()) {
+        throw Error(ErrorCode::invalid_argument, "no such disk");
+    }
+    if (state_ == State::failed) { // INT-DISK-001
+        throw Error(ErrorCode::invalid_state, "the machine has failed");
+    }
+    disks_[disk]->commit();
+}
+
 void Machine::uart_write(std::span<const u8> bytes) {
     uart_.supply(bytes.data(), bytes.size());
 }
@@ -1209,6 +1222,14 @@ u64 Machine::digest(bool with_memory) {
     }
     if (with_memory) {
         bus_.add_ram_to(digest);
+        // IMP-DISK-005: what the guest wrote to its disks, with the disk it
+        // wrote it to. A disk that was not written to adds nothing.
+        for (u32 index = 0; index < disks_.size(); ++index) {
+            if (disks_[index]->delta_blocks() != 0) {
+                digest.add(index);
+                disks_[index]->add_delta_to(digest);
+            }
+        }
     }
     return digest.value();
 }

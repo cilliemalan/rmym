@@ -7,6 +7,8 @@
 #include "protocol.hpp"
 #include "serve.hpp"
 
+#include "temp_file.hpp"
+
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -64,7 +66,7 @@ Payload hello() {
 
 /// A 1 MiB machine with the defaults otherwise.
 Payload small_machine() {
-    return std::move(Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_AUTO).u32(0));
+    return std::move(Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_AUTO).u32(0).u32(0).u32(0));
 }
 
 /// A session past its handshake, with a machine.
@@ -156,16 +158,18 @@ TEST(Session, CreatesOneMachine) {
     Session session;
     ASSERT_EQ(status(session, Type::hello, hello()), MYM_OK);
     EXPECT_EQ(status(session, Type::create, Payload().u32(1)), MYM_ERROR_INVALID_ARGUMENT);
-    EXPECT_EQ(
-        status(session, Type::create, Payload().u32(1).u32(100).u64(0).u32(MYM_TIER_AUTO).u32(0)),
-        MYM_ERROR_INVALID_ARGUMENT)
+    EXPECT_EQ(status(session, Type::create,
+                     Payload().u32(1).u32(100).u64(0).u32(MYM_TIER_AUTO).u32(0).u32(0).u32(0)),
+              MYM_ERROR_INVALID_ARGUMENT)
         << "no RAM";
     if (!mym::has_jit()) { // INT-CFG-003
-        EXPECT_EQ(status(session, Type::create,
-                         Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_JIT_FORCED).u32(0)),
-                  MYM_ERROR_UNSUPPORTED);
+        EXPECT_EQ(
+            status(session, Type::create,
+                   Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_JIT_FORCED).u32(0).u32(0).u32(0)),
+            MYM_ERROR_UNSUPPORTED);
     }
-    EXPECT_EQ(status(session, Type::create, Payload().u32(1).u32(100).u64(1).u32(~0u).u32(0)),
+    EXPECT_EQ(status(session, Type::create,
+                     Payload().u32(1).u32(100).u64(1).u32(~0u).u32(0).u32(0).u32(0)),
               MYM_ERROR_INVALID_ARGUMENT)
         << "a tier policy no enumeration can hold";
     EXPECT_EQ(status(session, Type::create, small_machine()), MYM_OK);
@@ -471,4 +475,180 @@ TEST(Session, SurvivesRandomRequests) {
         ASSERT_LE(protocol::load<std::uint32_t>(reply.data()),
                   static_cast<std::uint32_t>(MYM_ERROR_NOT_MAPPED));
     }
+}
+
+// --- Disks -------------------------------------------------------------------
+
+namespace {
+
+/// A Create for a 1 MiB machine with one disk.
+Payload machine_with_disk(const std::string& path, std::uint32_t flags,
+                          std::uint64_t capacity = 0) {
+    return std::move(Payload()
+                         .u32(1)
+                         .u32(100)
+                         .u64(1)
+                         .u32(MYM_TIER_INTERPRETER_ONLY)
+                         .u32(0)
+                         .u32(1)
+                         .u32(0)
+                         .u64(capacity)
+                         .u32(flags)
+                         .u32(static_cast<std::uint32_t>(path.size()))
+                         .raw(Bytes(path.begin(), path.end())));
+}
+
+/// Loads the guest that makes one request of the disk, runs it, and returns
+/// its exit code.
+std::uint32_t run_disk_guest(Session& session, std::uint32_t type, std::uint64_t sector,
+                             const Bytes& data) {
+    EXPECT_EQ(status(session, Type::load_raw, Payload().u64(ram_base).raw(mymtest::disk_guest())),
+              MYM_OK);
+    EXPECT_EQ(status(session, Type::load_raw,
+                     Payload()
+                         .u64(ram_base + mymtest::disk_guest_data)
+                         .raw(mymtest::disk_guest_request(type, sector, data))),
+              MYM_OK);
+    const Bytes reply = send(session, Type::run, Payload().u64(1000));
+    EXPECT_EQ(status_of(reply), MYM_OK);
+    EXPECT_EQ(protocol::load<std::uint32_t>(reply.data() + 4),
+              static_cast<std::uint32_t>(MYM_STOP_POWER_OFF));
+    return protocol::load<std::uint32_t>(reply.data() + 12);
+}
+
+} // namespace
+
+// INT-GEN-001, INT-DISK-001, INT-CFG-005: a machine is created with its
+// disks, and a disk is committed, through the protocol as through the C API.
+TEST(Session, CreatesAMachineWithADiskAndCommitsIt) {
+    const Bytes content(16 * 512, 0x33);
+    const mymtest::TempFile file(content);
+    Session session;
+    ASSERT_EQ(status(session, Type::hello, hello()), MYM_OK);
+    ASSERT_EQ(status(session, Type::create, machine_with_disk(file.path(), MYM_DISK_COMMIT)),
+              MYM_OK);
+    const Bytes written(512, 0x5d);
+    EXPECT_EQ(run_disk_guest(session, 1, 9, written), 0u);
+    EXPECT_EQ(file.contents(), content);
+    EXPECT_EQ(status(session, Type::disk_commit, Payload().u32(0)), MYM_OK);
+    Bytes expected = content;
+    std::copy(written.begin(), written.end(), expected.begin() + 9 * 512);
+    EXPECT_EQ(file.contents(), expected);
+    EXPECT_EQ(status(session, Type::disk_commit, Payload().u32(1)), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(status(session, Type::disk_commit, Payload()), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(status(session, Type::disk_commit, Payload().u32(0).u32(0)),
+              MYM_ERROR_INVALID_ARGUMENT);
+
+    Session other;
+    ASSERT_EQ(status(other, Type::hello, hello()), MYM_OK);
+    EXPECT_EQ(status(other, Type::disk_commit, Payload().u32(0)), MYM_ERROR_INVALID_STATE)
+        << "there is no machine";
+    ASSERT_EQ(status(other, Type::create, machine_with_disk(file.path(), 0)), MYM_OK);
+    EXPECT_EQ(status(other, Type::disk_commit, Payload().u32(0)), MYM_ERROR_INVALID_STATE)
+        << "the disk is not one that is committed";
+}
+
+// INT-PROTO-007, INT-CFG-005: the disks of a Create are checked before
+// anything is made of them.
+TEST(Session, RefusesAMalformedDisk) {
+    const mymtest::TempFile file(Bytes(4096, 1));
+    const std::string path = file.path();
+    Session session;
+    ASSERT_EQ(status(session, Type::hello, hello()), MYM_OK);
+    const auto base = [] {
+        return std::move(Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_INTERPRETER_ONLY).u32(0));
+    };
+    const Bytes name(path.begin(), path.end());
+    const auto length = static_cast<std::uint32_t>(name.size());
+    const mym_status invalid = MYM_ERROR_INVALID_ARGUMENT;
+    EXPECT_EQ(status(session, Type::create, base()), invalid) << "no word of the disks";
+    EXPECT_EQ(status(session, Type::create, base().u32(5).u32(0)), invalid) << "five disks";
+    EXPECT_EQ(status(session, Type::create, base().u32(~0u).u32(0)), invalid);
+    EXPECT_EQ(status(session, Type::create, base().u32(0).u32(1)), invalid);
+    EXPECT_EQ(status(session, Type::create, base().u32(1).u32(0)), invalid) << "and no disk";
+    EXPECT_EQ(status(session, Type::create, base().u32(1).u32(0).u64(0).u32(0).u32(0)), invalid)
+        << "a path of no length";
+    EXPECT_EQ(
+        status(session, Type::create, base().u32(1).u32(0).u64(0).u32(0).u32(length + 1).raw(name)),
+        invalid)
+        << "a path longer than the payload";
+    EXPECT_EQ(status(session, Type::create, base().u32(1).u32(0).u64(0).u32(0).u32(~0u).raw(name)),
+              invalid);
+    Bytes with_nul = name;
+    with_nul[1] = 0;
+    EXPECT_EQ(
+        status(session, Type::create, base().u32(1).u32(0).u64(0).u32(0).u32(length).raw(with_nul)),
+        invalid);
+    EXPECT_EQ(status(session, Type::create,
+                     base().u32(1).u32(0).u64(0).u32(0).u32(length).raw(name).u32(0)),
+              invalid)
+        << "something after the last disk";
+    EXPECT_EQ(
+        status(session, Type::create, base().u32(1).u32(0).u64(0).u32(8).u32(length).raw(name)),
+        invalid)
+        << "a flag there is none of";
+    EXPECT_EQ(status(session, Type::create, machine_with_disk(path + ".is-not-there", 0)),
+              MYM_ERROR_HOST_FAILURE);
+    EXPECT_EQ(status(session, Type::create, machine_with_disk(path, 0, 4096)), MYM_OK)
+        << "none of that made a machine";
+}
+
+// INT-SNAP-006: a restore is told the file of each disk of the snapshot,
+// before its last piece.
+TEST(Session, RestoresAMachineBesideItsDiskFile) {
+    const Bytes content(16 * 512, 0x44);
+    const mymtest::TempFile file(content);
+    const std::string path = file.path();
+    Session session;
+    ASSERT_EQ(status(session, Type::hello, hello()), MYM_OK);
+    ASSERT_EQ(status(session, Type::create, machine_with_disk(path, 0)), MYM_OK);
+    EXPECT_EQ(run_disk_guest(session, 1, 3, Bytes(512, 0x6e)), 0u);
+    Bytes reply = send(session, Type::snapshot);
+    ASSERT_EQ(status_of(reply), MYM_OK);
+    const auto size = protocol::load<std::uint64_t>(reply.data() + 4);
+    reply = send(session, Type::snapshot_read, Payload().u32(static_cast<std::uint32_t>(size)));
+    ASSERT_EQ(status_of(reply), MYM_OK);
+    const Bytes snapshot(reply.begin() + 4, reply.end());
+    ASSERT_EQ(snapshot.size(), size);
+
+    const auto whole = [&] {
+        return std::move(
+            Payload().u32(MYM_TIER_INTERPRETER_ONLY).u32(0).u32(1).u32(0).raw(snapshot));
+    };
+    const auto disk = [](std::uint32_t flags, const std::string& name) {
+        return std::move(Payload().u32(flags).raw(Bytes(name.begin(), name.end())));
+    };
+    Session none;
+    ASSERT_EQ(status(none, Type::hello, hello()), MYM_OK);
+    EXPECT_EQ(status(none, Type::restore, whole()), MYM_ERROR_DISK_MISMATCH);
+
+    Session other;
+    EXPECT_EQ(status(other, Type::restore_disk, disk(0, path)), MYM_ERROR_INVALID_STATE)
+        << "before the handshake";
+    ASSERT_EQ(status(other, Type::hello, hello()), MYM_OK);
+    EXPECT_EQ(status(other, Type::restore_disk, Payload()), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(status(other, Type::restore_disk, Payload().u32(0)), MYM_ERROR_INVALID_ARGUMENT)
+        << "no path";
+    EXPECT_EQ(status(other, Type::restore_disk, disk(MYM_DISK_READ_ONLY, path)),
+              MYM_ERROR_INVALID_ARGUMENT)
+        << "the snapshot says which disks are read-only";
+    ASSERT_EQ(status(other, Type::restore_disk, disk(MYM_DISK_COMMIT, path)), MYM_OK);
+    ASSERT_EQ(status(other, Type::restore, whole()), MYM_OK);
+    EXPECT_EQ(status(other, Type::restore_disk, disk(0, path)), MYM_ERROR_INVALID_STATE)
+        << "INT-PROTO-009";
+    EXPECT_EQ(status(other, Type::disk_commit, Payload().u32(0)), MYM_OK);
+    Bytes expected = content;
+    std::fill_n(expected.begin() + 3 * 512, 512, std::uint8_t{0x6e});
+    EXPECT_EQ(file.contents(), expected);
+
+    // The files named for a restore that failed are not kept for the next.
+    Session third;
+    ASSERT_EQ(status(third, Type::hello, hello()), MYM_OK);
+    for (int index = 0; index < 4; ++index) {
+        EXPECT_EQ(status(third, Type::restore_disk, disk(0, path)), MYM_OK);
+    }
+    EXPECT_EQ(status(third, Type::restore_disk, disk(0, path)), MYM_ERROR_INVALID_ARGUMENT)
+        << "a fifth";
+    EXPECT_EQ(status(third, Type::restore, whole()), MYM_ERROR_DISK_MISMATCH);
+    EXPECT_EQ(status(third, Type::restore, whole()), MYM_ERROR_DISK_MISMATCH);
 }

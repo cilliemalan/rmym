@@ -132,6 +132,12 @@ public:
 
     /// The driver, or the machine, reset the device.
     virtual void reset() noexcept {}
+
+    /// Writes what the device holds, after the transport's own state in the
+    /// slot's section of a snapshot, and reads it back (IMP-SNAP-003). What
+    /// load reads is untrusted, as a device's is.
+    virtual void save(SnapshotWriter& /*out*/) const {}
+    virtual void load(SnapshotReader& /*in*/) {}
 };
 
 /// One of the machine's virtio-mmio slots (BEH-DEV-070): the registers, the
@@ -162,6 +168,10 @@ public:
     bool read(Hart& hart, u64 offset, unsigned size, u64& value) override;
     bool write(Hart& hart, u64 offset, unsigned size, u64 value) override;
     void reset() override;
+    /// The transport's state, and then the device's. Only a slot that holds
+    /// a device has a section.
+    void save(SnapshotWriter& out) const override;
+    void load(SnapshotReader& in) override;
 
     /// Whether a device is in the slot.
     bool occupied() const noexcept { return model_ != nullptr; }
@@ -195,7 +205,7 @@ private:
     u32 plic_source_ = 0;
     std::atomic<bool>* host_failed_ = nullptr;
 
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     u32 status_ = 0;
     u32 interrupt_status_ = 0;
     u32 device_features_select_ = 0;

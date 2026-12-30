@@ -14,6 +14,8 @@ enum class ErrorCode {
     invalid_snapshot,
     /// The host failed an operation on a disk file.
     host_failure,
+    /// A disk file is not the one a snapshot was taken with.
+    disk_mismatch,
 };
 
 /// Thrown by the core when a request cannot be carried out. A refused request

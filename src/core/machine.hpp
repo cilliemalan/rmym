@@ -52,7 +52,7 @@ struct MachineConfig {
     /// For tests, as above.
     u32 jit_cache_kib = 0;
     /// The disks, at most platform::max_disks, in the order of their slots
-    /// (BEH-DEV-060). Not yet part of the C API.
+    /// (BEH-DEV-060).
     std::vector<DiskConfig> disks;
 };
 
@@ -243,6 +243,15 @@ public:
     // --- Devices --------------------------------------------------------------
 
     void uart_write(std::span<const u8> bytes);
+
+    /// Writes a disk's delta into its disk file (BEH-DEV-066, INT-DISK-001).
+    /// Call it between slices. Throws Error(invalid_argument) for a disk
+    /// the machine does not have, Error(invalid_state) for one that is not
+    /// committed or after a fatal error, and Error(host_failure), with the
+    /// delta whole, if the host fails.
+    void commit_disk(u32 disk);
+    /// A disk, for tests and tools that link the core.
+    Disk& disk(u32 index) { return *disks_.at(index); }
     std::size_t uart_read(u8* buffer, std::size_t capacity) noexcept;
 
     // --- Inspection (INT-DBG-001) ---------------------------------------------
@@ -275,10 +284,11 @@ public:
     /// harts, RAM and devices, from which restore makes a machine that goes
     /// on as this one would. Nothing derived is in it, such as compiled
     /// code, and nothing that is the frontend's and not the machine's: the
-    /// trace, breakpoints, a stop request. Call it between slices. Throws
-    /// Error(invalid_state) after a fatal error or a host error, and, until
-    /// a snapshot can hold a disk, Error(unsupported) for a machine that
-    /// has one.
+    /// trace, breakpoints, a stop request. Of a disk it holds the delta
+    /// and a digest of the disk file, which is read whole for it
+    /// (INT-SNAP-007). Call it between slices. Throws Error(invalid_state)
+    /// after a fatal error or a host error, and Error(host_failure) if a
+    /// disk file cannot be read.
     std::vector<u8> snapshot();
 
     /// Makes a machine from a snapshot, which is untrusted: one that is
@@ -287,7 +297,11 @@ public:
     /// read with Error(unsupported). The snapshot says how many harts and
     /// how much RAM the machine has and what a tick is; `host` says the
     /// rest, which is the host's to choose and no part of the machine's
-    /// state: the tier policy and what goes with it.
+    /// state: the tier policy and what goes with it, and for each disk of
+    /// the snapshot, in order, its file and whether it may be committed
+    /// (INT-SNAP-006). Files that are not as many as the disks, or not
+    /// those the snapshot was taken with, are refused with
+    /// Error(disk_mismatch).
     static std::unique_ptr<Machine> restore(std::span<const u8> snapshot,
                                             const MachineConfig& host = {});
 

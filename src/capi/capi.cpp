@@ -45,6 +45,8 @@ mym_status status_of(mym::ErrorCode code) noexcept {
         return MYM_ERROR_INVALID_SNAPSHOT;
     case mym::ErrorCode::host_failure:
         return MYM_ERROR_HOST_FAILURE;
+    case mym::ErrorCode::disk_mismatch:
+        return MYM_ERROR_DISK_MISMATCH;
     }
     return MYM_ERROR_INTERNAL;
 }
@@ -123,6 +125,8 @@ const char* mym_status_string(mym_status status) {
         return "invalid snapshot";
     case MYM_ERROR_HOST_FAILURE:
         return "host failure";
+    case MYM_ERROR_DISK_MISMATCH:
+        return "disk mismatch";
     case MYM_STATUS_MAX_ENUM:
         break;
     }
@@ -139,7 +143,7 @@ namespace {
 
 /// The core's configuration for a caller's, or for none. False if the
 /// caller's is not a configuration at all.
-bool to_core(const mym_machine_config* config, mym::MachineConfig& core) noexcept {
+bool to_core(const mym_machine_config* config, mym::MachineConfig& core) {
     // INT-CFG-001: take the fields the caller knows about and default the
     // rest. A caller newer than the library may only have set the fields this
     // library knows, which is all it reads.
@@ -157,7 +161,33 @@ bool to_core(const mym_machine_config* config, mym::MachineConfig& core) noexcep
     core.ram_mib = known.ram_mib;
     core.tier_policy = static_cast<mym::TierPolicy>(known.tier_policy);
     core.jit_threads = known.jit_threads;
+    // INT-CFG-005. The count is checked before it is used as one.
+    if (known.disk_count > MYM_MAX_DISKS || (known.disk_count != 0 && known.disks == nullptr)) {
+        return false;
+    }
+    for (std::uint32_t index = 0; index < known.disk_count; ++index) {
+        const mym_disk_config& disk = known.disks[index];
+        if (disk.path == nullptr || (disk.flags & ~(MYM_DISK_READ_ONLY | MYM_DISK_COMMIT)) != 0) {
+            return false;
+        }
+        mym::DiskConfig converted;
+        converted.path = disk.path;
+        converted.read_only = (disk.flags & MYM_DISK_READ_ONLY) != 0;
+        converted.commit = (disk.flags & MYM_DISK_COMMIT) != 0;
+        if (disk.write_capacity != 0) {
+            converted.write_capacity = disk.write_capacity;
+        }
+        core.disks.push_back(std::move(converted));
+    }
     return true;
+}
+
+/// The same, as a status: the conversion copies paths, and may not throw
+/// across the C boundary either.
+mym_status convert(const mym_machine_config* config, mym::MachineConfig& core) noexcept {
+    bool converted = false;
+    const mym_status status = guarded([&] { converted = to_core(config, core); });
+    return status != MYM_OK ? status : converted ? MYM_OK : MYM_ERROR_INVALID_ARGUMENT;
 }
 
 } // namespace
@@ -168,8 +198,8 @@ mym_status mym_machine_create(const mym_machine_config* config, mym_machine** ou
     }
     *out = nullptr;
     mym::MachineConfig core;
-    if (!to_core(config, core)) {
-        return MYM_ERROR_INVALID_ARGUMENT;
+    if (const mym_status status = convert(config, core); status != MYM_OK) {
+        return status;
     }
     return guarded([&] { *out = new mym_machine(core); });
 }
@@ -250,6 +280,13 @@ void mym_machine_request_stop(mym_machine* machine) {
     if (machine != nullptr) {
         machine->machine.request_stop();
     }
+}
+
+mym_status mym_machine_disk_commit(mym_machine* machine, uint32_t disk) {
+    if (machine == nullptr) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] { machine->machine.commit_disk(disk); });
 }
 
 mym_status mym_machine_uart_write(mym_machine* machine, const void* data, size_t size) {
@@ -448,8 +485,11 @@ mym_status mym_machine_restore(const mym_machine_config* config, const void* sna
     }
     *out = nullptr;
     mym::MachineConfig core;
-    if (snapshot == nullptr || !to_core(config, core)) {
+    if (snapshot == nullptr) {
         return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    if (const mym_status status = convert(config, core); status != MYM_OK) {
+        return status;
     }
     return guarded(
         [&] { *out = new mym_machine(mym::Machine::restore(bytes_of(snapshot, size), core)); });
@@ -465,6 +505,7 @@ static_assert(MYM_TRACE_CHANGE_F == mym::trace::float_register &&
               MYM_TRACE_CHANGE_CSR == mym::trace::csr);
 static_assert(static_cast<unsigned>(MYM_STOP_TRACE_FULL) ==
               static_cast<unsigned>(mym::StopReason::trace_full));
+static_assert(MYM_MAX_DISKS == mym::platform::max_disks);
 static_assert(static_cast<unsigned>(MYM_STOP_HOST_ERROR) ==
               static_cast<unsigned>(mym::StopReason::host_error));
 static_assert(static_cast<unsigned>(MYM_ACCESS_EXECUTE) ==

@@ -81,6 +81,8 @@ add_library(mymcore STATIC
     tier.cpp
     sbi.cpp
     sbi.hpp
+    sha256.cpp
+    sha256.hpp
     snapshot.cpp
     snapshot.hpp
     version.hpp

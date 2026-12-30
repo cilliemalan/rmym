@@ -25,14 +25,15 @@ namespace mym::snapshot {
 inline constexpr u8 magic[8] = {'m', 'y', 'm', 's', 'n', 'a', 'p', 0};
 /// Changes whenever the layout of a section does. A reader refuses any
 /// other (INT-SNAP-002).
-inline constexpr u32 format_version = 1;
+inline constexpr u32 format_version = 2;
 
 constexpr u32 tag(char a, char b, char c, char d) noexcept {
     return static_cast<u32>(static_cast<u8>(a)) | static_cast<u32>(static_cast<u8>(b)) << 8 |
            static_cast<u32>(static_cast<u8>(c)) << 16 | static_cast<u32>(static_cast<u8>(d)) << 24;
 }
 
-// The sections, in the order they come. There is one `hart` for each hart
+// The sections, in the order they come. There is one `hart` for each hart,
+// a `virtio` for each slot that holds a device, in the order of the slots,
 // and a `ram` for each run of pages that hold anything.
 inline constexpr u32 configuration = tag('C', 'O', 'N', 'F');
 inline constexpr u32 machine = tag('M', 'A', 'C', 'H');
@@ -40,6 +41,7 @@ inline constexpr u32 hart = tag('H', 'A', 'R', 'T');
 inline constexpr u32 plic = tag('P', 'L', 'I', 'C');
 inline constexpr u32 uart = tag('U', 'A', 'R', 'T');
 inline constexpr u32 power = tag('P', 'O', 'W', 'R');
+inline constexpr u32 virtio = tag('V', 'I', 'R', 'T');
 inline constexpr u32 ram = tag('R', 'A', 'M', ' ');
 inline constexpr u32 end = tag('E', 'N', 'D', ' ');
 
