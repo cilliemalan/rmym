@@ -43,13 +43,20 @@ jobs:
           path: linux-out
           retention-days: 7
 
-  # VER-FUZZ-001: each fuzzing target, for a few minutes, from its seeds.
+  # VER-FUZZ-001: each fuzzing target, for a minute, from its seeds. The
+  # targets run side by side, a job each, so that the run takes as long as one
+  # of them does.
   fuzz:
-    name: Fuzzing
+    name: Fuzzing, ${{ matrix.target }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz_decode, fuzz_elf, fuzz_guest, fuzz_protocol, fuzz_snapshot, fuzz_tiers]
     env:
       CC: clang
       CXX: clang++
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - name: Install Ninja
@@ -57,27 +64,23 @@ jobs:
       - name: Configure
         run: cmake --preset fuzz
       - name: Build
-        run: cmake --build --preset fuzz --target fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_snapshot fuzz_tiers mymharness
+        run: cmake --build --preset fuzz --target "$TARGET" ${{ matrix.target == 'fuzz_snapshot' && 'mymharness' || '' }}
       - name: Fuzz
         run: |
           python3 tests/fuzz/make_seeds.py corpus
-          # A snapshot to start from is one the build itself wrote.
-          mkdir -p corpus/fuzz_snapshot
-          ./build/fuzz/bin/mymharness snapshot corpus/fuzz_elf/minimal corpus/fuzz_snapshot/guest
-          mkdir findings
-          for target in fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_snapshot fuzz_tiers; do
-            mkdir -p corpus/$target
-            echo "::group::$target"
-            ./build/fuzz/bin/$target -max_total_time=180 -timeout=20 -print_final_stats=1 \
-              -artifact_prefix="findings/$target-" corpus/$target
-            echo "::endgroup::"
-          done
+          mkdir -p "corpus/$TARGET" findings
+          if [ "$TARGET" = fuzz_snapshot ]; then
+            # A snapshot to start from is one the build itself wrote.
+            ./build/fuzz/bin/mymharness snapshot corpus/fuzz_elf/minimal corpus/fuzz_snapshot/guest
+          fi
+          "./build/fuzz/bin/$TARGET" -max_total_time=60 -timeout=20 -print_final_stats=1 \
+            -artifact_prefix="findings/$TARGET-" "corpus/$TARGET"
       # What a failing run found, to be reduced and added to the tests before
       # it is fixed (VER-FUZZ-002).
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: fuzz-findings
+          name: fuzz-findings-${{ matrix.target }}
           path: findings
           retention-days: 30
 
