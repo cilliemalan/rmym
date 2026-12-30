@@ -10,8 +10,11 @@ function(mym_configure_target target)
         COMPILE_WARNING_AS_ERROR ${MYM_WARNINGS_AS_ERRORS})
 
     if(MSVC)
+        # C4324 says that a structure was padded because of an alignment that
+        # was asked for: a hart is aligned to a cache line, and so is whatever
+        # holds one.
         target_compile_options(${target} PRIVATE
-            /W4 /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
+            /W4 /wd4324 /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
     else()
         target_compile_options(${target} PRIVATE
             -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion
