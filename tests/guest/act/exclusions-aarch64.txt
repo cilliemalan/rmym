@@ -1,0 +1,29 @@
+# riscv-arch-test (ACT4) tests that are allowed to fail on an AArch64 host
+# only, in addition to those in exclusions.txt, and the requirement that
+# justifies each (VER-SUITE-003). The format is that of exclusions.txt.
+#
+# A test stops at its first failed check. In each test below that check is of
+# fflags after a fused multiply-add whose result is inexact and at the edge of
+# the subnormal range: mym reports underflow as well as inexact (3), and the
+# test expects inexact alone (1). mym's fflags are the host's (ADR-0002). RISC-V
+# detects tininess after rounding, as x86-64 does, and AArch64 detects it
+# before. These were not run with the failure handler patched to continue, so
+# a later check in one of them may fail too.
+D-fmadd.d-06 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fmadd.d-07 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fmsub.d-06 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fmsub.d-07 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fnmadd.d-06 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fnmadd.d-07 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fnmadd.d-09 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fnmsub.d-06 BEH-FP-005 an AArch64 host detects underflow before rounding
+D-fnmsub.d-07 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fmadd.s-06 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fmadd.s-09 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fmsub.s-06 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fmsub.s-09 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fnmadd.s-00 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fnmadd.s-06 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fnmadd.s-09 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fnmsub.s-07 BEH-FP-005 an AArch64 host detects underflow before rounding
+F-fnmsub.s-09 BEH-FP-005 an AArch64 host detects underflow before rounding

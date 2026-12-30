@@ -86,7 +86,8 @@ Benchmarks are a sixth activity, tracked but not a gate.
   that configuration changes, and otherwise runs the ones it kept.
 - **VER-SUITE-003** A test excluded from either suite is listed in the
   repository with the requirement that justifies it, in
-  `tests/guest/exclusions.txt` and `tests/guest/act/exclusions.txt`. The only lasting exclusions expected are tests
+  `tests/guest/exclusions.txt` and `tests/guest/act/exclusions.txt`, or, where
+  only hosts of one architecture fail it, `tests/guest/act/exclusions-aarch64.txt`. The only lasting exclusions expected are tests
   that assert BEH-FP-005 items. A test of something a later milestone
   implements is listed there too, and is removed from the list by that
   milestone.

@@ -7,7 +7,8 @@ A test passes when mym exits with code 0 and the guest printed the
 "RVCP-SUMMARY: TEST PASSED" line on its console. Failures are printed with
 the tail of the guest's console output.
 
-Tests listed in the exclusions file are still run, but their failure does not
+Tests listed in the exclusions file, or in the one for the host's architecture
+(exclusions-aarch64.txt on an AArch64 host), are still run, but their failure does not
 make this script fail. An excluded test that passes is reported, so that
 stale exclusions get removed. Exclusions that match no ELF are reported too.
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -61,6 +63,13 @@ def read_exclusions(path: Path) -> dict[str, Exclusion]:
             sys.exit(f"{path}:{number}: duplicate exclusion for {name}")
         exclusions[name] = Exclusion(requirement, reason)
     return exclusions
+
+
+def host_exclusions() -> Path | None:
+    """The exclusions file for this host's architecture, if it has one."""
+    if platform.machine().lower() in ("aarch64", "arm64"):
+        return HERE / "exclusions-aarch64.txt"
+    return None
 
 
 def run_one(elf: Path, mym: Path, seconds: int) -> Result:
@@ -109,6 +118,12 @@ def main() -> int:
         help="mym executable (default: $MYM, else build/release/bin/mym)",
     )
     parser.add_argument("--exclusions", type=Path, default=HERE / "exclusions.txt")
+    parser.add_argument(
+        "--host-exclusions",
+        type=Path,
+        default=host_exclusions(),
+        help="exclusions that hold only on this host's architecture (default: the file for this host, if any)",
+    )
     parser.add_argument("--timeout", type=int, default=60, help="seconds allowed per test (default: 60)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="tests run at once (default: all CPUs)")
     parser.add_argument("--output-lines", type=int, default=12, help="console lines shown per failure (default: 12)")
@@ -122,6 +137,12 @@ def main() -> int:
         print(f"error: no *.elf files under {arguments.elf_dir}", file=sys.stderr)
         return 2
     exclusions = read_exclusions(arguments.exclusions)
+    if arguments.host_exclusions is not None:
+        for name, exclusion in read_exclusions(arguments.host_exclusions).items():
+            if name in exclusions:
+                print(f"error: {name} is excluded in both exclusions files", file=sys.stderr)
+                return 2
+            exclusions[name] = exclusion
 
     with ThreadPoolExecutor(max_workers=max(arguments.jobs, 1)) as pool:
         results = list(pool.map(lambda elf: run_one(elf, arguments.mym, arguments.timeout), elfs))
@@ -142,7 +163,7 @@ def main() -> int:
         exclusion = exclusions[result.name]
         print(f"EXCLUDED {result.name}: {result.status} [{exclusion.requirement}] {exclusion.reason}")
     for result in stale:
-        print(f"NOTE {result.name} is excluded but passes; remove it from {arguments.exclusions.name}")
+        print(f"NOTE {result.name} is excluded but passes; remove it from its exclusions file")
     for name in unmatched:
         print(f"NOTE exclusion {name} matches no ELF")
 

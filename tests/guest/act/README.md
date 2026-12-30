@@ -37,7 +37,8 @@ changes.
 - `mym-rv64/link.ld`: the memory layout of a test: 256 MiB of RAM at
   `0x8000_0000`, less the top 4 KiB that holds the device tree.
 - `exclusions.txt`: tests that are allowed to fail, with the requirement that
-  justifies each.
+  justifies each. `exclusions-aarch64.txt` adds those that fail only on an
+  AArch64 host, which `run_arch_tests.py` reads when it runs on one.
 - `run_arch_tests.py`: runs the ELFs on mym.
 - `COPYING.BSD`: the BSD 3-Clause licence of riscv-arch-test, copied from it.
   `rvmodel_macros.h`, `link.ld` and `sail.json` in `mym-rv64/` are derived from

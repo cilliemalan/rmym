@@ -156,7 +156,7 @@ class Tests:
         self.check("handshake", (status, magic, version) == (OK, MAGIC, VERSION), (status, rest))
         expected = subprocess.run([self.mym, "--version"], capture_output=True).stdout
         self.check("the handshake names the library version",
-                   b"mym " + rest[8:] + b"\n" == expected, rest[8:])
+                   b"mym " + rest[8:] == expected.strip(), rest[8:])
         self.check("end of input ends the process", child.finish() == 0)
 
     def refuses_another_version(self, child):
