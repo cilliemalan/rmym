@@ -240,6 +240,39 @@ TEST(FloatingPoint, RoundsToNearestEven) {
     EXPECT_EQ(m.hart.f[f3], fp::box(bits(0.1f)));
 }
 
+// BEH-FP-001, BEH-FP-005: only the rounding of a fused multiply-add is best
+// effort, and only on a host without one. A result that needs no rounding is
+// exact on every host.
+TEST(FloatingPoint, FusedMultiplyAddIsExactWhereNothingIsRounded) {
+    const auto fused = [](u32 opcode, u32 format) {
+        return (f3 << 27) | (format << 25) | (f2 << 20) | (f1 << 15) | (f3 << 7) | opcode;
+    };
+    FpMachine m({
+        fused(0x43, 0), // fmadd.s
+        fused(0x47, 0), // fmsub.s
+        fused(0x4b, 0), // fnmsub.s
+        fused(0x4f, 0), // fnmadd.s
+        fused(0x43, 1), // fmadd.d
+        fused(0x4f, 1), // fnmadd.d
+    });
+    const float singles[] = {3.5f, 1.5f, -1.5f, -3.5f};
+    for (const float expected : singles) {
+        m.hart.f[f1] = fp::box(bits(1.0f));
+        m.hart.f[f2] = fp::box(bits(2.5f));
+        m.hart.f[f3] = fp::box(bits(1.0f));
+        m.step();
+        EXPECT_EQ(m.hart.f[f3], fp::box(bits(expected)));
+    }
+    const double doubles[] = {-12.0, 12.0};
+    for (const double expected : doubles) {
+        m.hart.f[f1] = bits(2.0);
+        m.hart.f[f2] = bits(-5.0);
+        m.hart.f[f3] = bits(-2.0);
+        m.step();
+        EXPECT_EQ(m.hart.f[f3], bits(expected));
+    }
+}
+
 // BEH-FP-003: NaN boxing.
 TEST(FloatingPoint, TreatsUnboxedSinglesAsNaN) {
     EXPECT_EQ(fp::unbox(fp::box(0x3f80'0000)), 0x3f80'0000u);

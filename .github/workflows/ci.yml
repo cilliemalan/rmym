@@ -174,12 +174,15 @@ jobs:
           --harness ./build/${{ matrix.preset }}/bin/mymharness
           --guests guest-artifact/guests
           --logs guest-artifact/guest-logs
+      # The upstream suites are each run whatever the other did, since what one
+      # reports often explains the other.
       - uses: actions/download-artifact@v8
+        if: ${{ !cancelled() }}
         with:
           name: arch-tests
           path: arch-tests
       - name: riscv-arch-test
-        if: matrix.preset != 'tsan'
+        if: ${{ !cancelled() && matrix.preset != 'tsan' }}
         run: >
           $PYTHON tests/guest/act/run_arch_tests.py arch-tests
           --mym ./build/${{ matrix.preset }}/bin/mym

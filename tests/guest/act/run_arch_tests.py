@@ -129,6 +129,8 @@ def main() -> int:
     parser.add_argument("--output-lines", type=int, default=12, help="console lines shown per failure (default: 12)")
     arguments = parser.parse_args()
 
+    if not arguments.mym.is_file() and arguments.mym.with_suffix(".exe").is_file():
+        arguments.mym = arguments.mym.with_suffix(".exe")  # Windows
     if not arguments.mym.is_file():
         print(f"error: mym executable not found: {arguments.mym}", file=sys.stderr)
         return 2
