@@ -186,7 +186,7 @@ TEST(KernelBoot, EntersTheKernelInSupervisorMode) {
     EXPECT_EQ(byte, 'k');
     EXPECT_EQ(hart.privilege, mym::privilege::supervisor);
     EXPECT_EQ(machine.read_csr(0, csr::scause), 0u);
-    EXPECT_EQ(hart.pc, kernel_code + 5 * 4) << "at the spin";
+    EXPECT_EQ(hart.pc, kernel_code + 20) << "at the spin";
 
     // A reset returns to the same state.
     machine.reset();

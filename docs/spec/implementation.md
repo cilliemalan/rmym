@@ -288,6 +288,7 @@ Each milestone ends with its verification pillars passing on all supported
 hosts.
 
 Status: milestones 1 and 2 are implemented. Milestones 3 and 4 are not started.
+Kernel boot, which belongs to no milestone, is implemented for one hart.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
    and Zicfilp. RAM, CLINT, UART, power and reset. ELF loading, the C API for
@@ -328,11 +329,11 @@ that passes milestone 2's pillars on every host:
 ### Kernel boot
 
 Kernel boot ([ADR-0008](../adr/0008-kernel-boot-with-a-built-in-sbi.md)) is
-not part of a milestone. It is built beside milestone 3, on a branch of its
+not part of a milestone. It was built beside milestone 3, on a branch of its
 own, because it meets the JIT's work in one place only: the `ecall` case of
 the interpreter's slow path.
 
-The work, in the order it is done, each step with its requirements and tests:
+The work, in the order it was done, each step with its requirements and tests:
 
 1. The initrd and the command line: kept by the machine, written into the
    device tree, which is now built again whenever either changes, and given
@@ -344,6 +345,10 @@ The work, in the order it is done, each step with its requirements and tests:
 3. Loading a kernel through the C API, the control protocol and `mym run`.
 4. The Linux boot test with no firmware, in CI beside the one with OpenSBI,
    and the documentation of how to boot Linux.
+
+All four are done. The guest tests and the benchmarks do not see kernel boot:
+the first are firmware boots compared with a simulator that has no such SBI,
+and the loop the second measure is unchanged.
 
 When this branch and the JIT meet, three things are checked by hand, since
 neither side's tests can see them alone:

@@ -1,8 +1,10 @@
 # Linux boot test
 
-Stock OpenSBI and a stock Linux kernel, with no source patches, boot on mym to
-a busybox shell from an initramfs, run a fixed script, and power off with exit
-code 0 (VER-SYS-002, BEH-BOOT-005).
+A stock Linux kernel, with no source patches, boots on mym to a busybox shell
+from an initramfs, runs a fixed script, and powers off with exit code 0
+(VER-SYS-002). The one kernel is booted twice: with no firmware, by mym itself
+(a kernel boot, BEH-BOOT-010), and under stock OpenSBI (a firmware boot,
+BEH-BOOT-005).
 
 | Pinned | Version |
 |---|---|
@@ -22,39 +24,47 @@ GCC, and no root.
 python3 tests/guest/linux/build_linux.py --work /path/to/scratch --out /path/to/out
 ```
 
-This writes `fw_jump.elf` and `Image` to the output directory. The first build
-downloads about 160 MB and takes about three minutes on 22 cores; later ones
-repeat only what changed.
+This writes `Image`, `fw_jump.elf` and `initrd.cpio` to the output directory.
+The first build downloads about 160 MB and takes about three minutes on 22
+cores; later ones repeat only what changed.
 
 - OpenSBI is the `generic` platform's `fw_jump` firmware, linked at
   `0x8000_0000`. It jumps to the kernel at `0x8020_0000` and first moves the
   device tree from the end of RAM, where mym puts it, to `0x8220_0000`,
   because it grows the tree while editing it. Those addresses are build
-  options of OpenSBI.
+  options of OpenSBI. Only the firmware boot uses it.
 - The kernel is `allnoconfig` plus `linux.config`: one hart, the 8250 console,
   the PLIC, the SBI and Sstc timers, the syscon power-off, and little else,
   so that it is small and boots quickly. The build fails if any line of
   `linux.config` does not survive into the final configuration.
-- The initramfs is built into the kernel, since mym's device tree names no
-  initrd: busybox and musl from Alpine, the applet links, `/dev/console`, and
-  an `/init` that mounts the usual file systems and starts a shell.
+- The initramfs is built into the kernel, so that the kernel file alone
+  boots to a shell: busybox and musl from Alpine, the applet links,
+  `/dev/console`, and an `/init` that mounts the usual file systems and starts
+  a shell.
+- `initrd.cpio` is a second initramfs of one small file. The test hands it
+  over with `--initrd`, the kernel unpacks it over its own, and the script
+  then finds the file, which shows that mym placed the initrd and said where.
 
 ## Run
 
 ```sh
 cmake --build --preset release
-python3 tests/guest/linux/boot_test.py build/release/bin/mym /path/to/out/fw_jump.elf /path/to/out/Image
+python3 tests/guest/linux/boot_test.py build/release/bin/mym /path/to/out
 ```
 
-The test starts `mym run fw_jump.elf --raw 0x80200000=Image`, waits for the
-shell prompt, runs a fixed list of commands and checks what each prints, then
-powers the machine off and expects exit status 0. It takes under a second.
-`--show-console` prints the guest's console.
+The test boots twice, as `mym run fw_jump.elf --raw 0x80200000=Image` and as
+`mym run --kernel Image`, each with `--initrd initrd.cpio` and a command line.
+Each time it waits for the shell prompt, runs a fixed list of commands and
+checks what each prints, then powers the machine off and expects exit status
+0. In the kernel boot it also checks what the kernel found of mym's SBI, and
+reboots through it once. Each boot takes a second or two. `--boot kernel` or
+`--boot firmware` runs one of them, and `--show-console` prints the guest's
+console.
 
 To use the shell yourself:
 
 ```sh
-build/release/bin/mym run /path/to/out/fw_jump.elf --raw 0x80200000=/path/to/out/Image
+build/release/bin/mym run --kernel /path/to/out/Image
 ```
 
 It is run on a schedule rather than on every change (VER-CI-004), because of

@@ -2,9 +2,11 @@
 
 RISC-V machine emulator in C++20. Milestones 1 and 2 of 4 are implemented: an
 RV64GC interpreter with M, S and U modes, Sv39 and PMP, its first devices, the
-C API, `mym run` and `mym serve`. It boots Linux. What precedes milestone 3,
-the JIT, is done too: `docs/spec/implementation.md` lists it. See `README.md`
-for the layout and build presets.
+C API, `mym run` and `mym serve`. It boots Linux, under OpenSBI (a firmware
+boot) or from the kernel alone, by an SBI of its own (a kernel boot,
+`src/core/sbi.cpp`). What precedes milestone 3, the JIT, is done too:
+`docs/spec/implementation.md` lists it. See `README.md` for the layout and
+build presets.
 
 `docs/spec` is the specification: behaviour, interface, implementation and
 verification, with a stable identifier on every requirement. `GLOSSARY.md`
@@ -39,8 +41,8 @@ address translation or the trace. Without Spike, `run_guest_tests.py --no-diff`
 still runs every program. After a change to the decoder or the interpreter's
 loop, also run the benchmarks (`tests/guest/bench/run_benchmarks.py`, on a
 release build): the loop is measured, and must not get slower. The Linux boot test is in
-`tests/guest/linux`; run it after a change to the privileged architecture or a
-device.
+`tests/guest/linux`; run it after a change to the privileged architecture, a
+device, the SBI or how a kernel is loaded.
 
 ## Rules
 
@@ -81,6 +83,11 @@ device.
   `src/core/mmu.cpp`.
 - Code that changes `privilege`, `mstatus`, `satp` or a PMP register of a hart
   other than through `csr_write` calls `Hart::context_changed` afterwards.
+- The SBI (`src/core/sbi.cpp`) keeps no state of its own (BEH-SBI-007): what a
+  call changes belongs to the hart or to a device. It implements what Linux
+  needs on this machine; an extension it lacks is reported absent, never
+  half-answered. It is entered only from the `ecall` case of
+  `Hart::execute_slow`.
 - Unit tests must not assert the best-effort parts of floating point
   (BEH-FP-005): flags from arithmetic, NaN payloads, non-default rounding of
   arithmetic.

@@ -4,7 +4,8 @@
 
 mym emulates one fixed machine: a 64-bit RISC-V hart with RAM, a timer, an
 interrupt controller, a UART and a power device, at the addresses of the QEMU
-`virt` machine. It boots stock OpenSBI and Linux. It is meant to
+`virt` machine. It boots a stock Linux kernel from the kernel file alone, and
+stock OpenSBI if firmware is wanted. It is meant to
 run inside another program, such as a game, which drives it through a C API or
 by running `mym` as a child process. What it must do, and how that is checked,
 is specified in [`docs/spec`](docs/spec); the words it uses are in
@@ -26,8 +27,11 @@ Milestones 1 and 2 of four are implemented (see
 - The C API for lifecycle, running, the UART, inspection, breakpoints and the
   instruction trace; `mym run`; and `mym serve`, which hosts a machine for
   another program over a control protocol.
+- Kernel boot: a kernel is started with no firmware, by an SBI built into mym
+  ([ADR-0008](docs/adr/0008-kernel-boot-with-a-built-in-sbi.md)).
 
-Stock OpenSBI and a stock Linux kernel boot to a shell in under a second.
+A stock Linux kernel boots to a shell in under a second, with stock OpenSBI or
+without.
 
 Still to come: the JIT, several harts, snapshots, and the framebuffer, input
 and block devices. What the JIT is to be built on and measured against is in
@@ -75,14 +79,32 @@ device tree in `a1`, and powers off by writing `0x5555` to `0x0010_0000`.
 [`docs/spec/behaviour.md`](docs/spec/behaviour.md) has the memory map and the
 rest.
 
-mym has no firmware of its own. To run Linux, give it OpenSBI and a kernel:
+### Linux
+
+To run Linux, give it a kernel: the uncompressed `Image` file a RISC-V kernel
+build produces.
+
+```sh
+./build/release/bin/mym run --kernel Image
+./build/release/bin/mym run --kernel Image --initrd rootfs.cpio --append "console=ttyS0"
+```
+
+This is a **kernel boot**. mym places the kernel where its header asks,
+starts it in S-mode, and answers its SBI calls itself, so there is no firmware
+to build and no address to give. `--initrd` and `--append` hand over an
+initial RAM disk and a command line through the device tree. The kernel must
+be configured for this machine: one hart, the 8250 console, the PLIC and the
+Sstc or SBI timer. [`tests/guest/linux`](tests/guest/linux/README.md) builds
+such a kernel, with a busybox shell in it, from pinned releases, and is the
+example to start from.
+
+mym has no firmware of its own. A guest that brings its own, or that is
+firmware, is a **firmware boot**: every image is the guest's, and the first
+starts in M-mode. Linux under stock OpenSBI is booted that way:
 
 ```sh
 ./build/release/bin/mym run fw_jump.elf --raw 0x80200000=Image
 ```
-
-[`tests/guest/linux`](tests/guest/linux/README.md) builds both, with a busybox
-shell, from pinned releases.
 
 ## Using it from another program
 
@@ -96,7 +118,7 @@ target_link_libraries(app PRIVATE mym::mym)
 
 mym_machine *machine;
 mym_machine_create(NULL, &machine);
-mym_machine_load_elf(machine, elf_bytes, elf_size);
+mym_machine_load_kernel(machine, image_bytes, image_size);   /* or mym_machine_load_elf */
 
 mym_run_result result;
 do {

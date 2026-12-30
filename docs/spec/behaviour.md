@@ -260,6 +260,9 @@ and is the SBI it calls.
   the slice with the fatal-error stop reason, since no software is there to
   take it. Nothing a kernel does causes one. `mcause`, `mepc` and `mtval` say
   what it was.
+- **BEH-BOOT-010** A stock Linux kernel, configured and built for mym's device
+  tree with no source patches, must boot to a shell in a kernel boot: with no
+  firmware, from the kernel file alone.
 
 ## Supervisor binary interface
 

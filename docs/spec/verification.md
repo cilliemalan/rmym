@@ -186,10 +186,13 @@ between the tier policies the build has, which `mymharness tiers` lists.
   `tests/guest/kernel`, built and run with the other guest programs.
 - **VER-SYS-002** The Linux boot test builds stock OpenSBI and a stock Linux
   kernel, pinned to release tags, with no source patches, boots to a shell from
-  an initramfs, runs a fixed script, and powers off with exit code 0
-  (BEH-BOOT-005). It also confirms that the framebuffer and input drivers bind
-  once those devices exist. The pins, the build and the test are in
-  `tests/guest/linux`.
+  an initramfs, runs a fixed script, and powers off with exit code 0. It boots
+  the one kernel twice: under OpenSBI (BEH-BOOT-005), and with no firmware
+  (BEH-BOOT-010), where the script also checks what the kernel found of mym's
+  SBI and reboots through it. Both boots are handed an initrd and a command
+  line, which the script looks for from inside the guest. It also confirms
+  that the framebuffer and input drivers bind once those devices exist. The
+  pins, the build and the test are in `tests/guest/linux`.
 - **VER-SYS-003** The multi-hart stress test runs guest programs built from
   compiler-generated atomics, mutexes and lock-free counters across several
   harts and checks their invariants (BEH-ATOM-001 to 004). It runs many times

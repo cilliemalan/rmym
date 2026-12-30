@@ -335,9 +335,9 @@ TEST(Session, TakesAnInitrdAndACommandLine) {
     ASSERT_EQ(
         status(session, Type::set_command_line, Payload().raw(Bytes(text.begin(), text.end()))),
         MYM_OK);
-    const Bytes a1 = send(session, Type::read_register, Payload().u32(0).u32(11));
-    ASSERT_EQ(status_of(a1), MYM_OK);
-    const std::uint64_t tree = protocol::load<std::uint64_t>(a1.data() + 4);
+    const Bytes handed = send(session, Type::read_register, Payload().u32(0).u32(11));
+    ASSERT_EQ(status_of(handed), MYM_OK);
+    const std::uint64_t tree = protocol::load<std::uint64_t>(handed.data() + 4);
     const Bytes blob = send(session, Type::read_memory, Payload().u64(tree).u32(4096));
     ASSERT_EQ(status_of(blob), MYM_OK);
     const std::string contents(blob.begin() + 4, blob.end());

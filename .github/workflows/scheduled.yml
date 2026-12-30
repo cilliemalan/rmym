@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  # Builds OpenSBI and the kernel once, on Linux. Every host then boots the
-  # same two files.
+  # Builds OpenSBI, the kernel and the test's initrd once, on Linux. Every
+  # host then boots the same files.
   linux-guest:
     name: OpenSBI and Linux
     runs-on: ubuntu-24.04
@@ -139,10 +139,9 @@ jobs:
         with:
           name: linux-guest
           path: linux-out
+      # Twice: under OpenSBI, and with no firmware (VER-SYS-002).
       - name: Boot Linux
-        run: >
-          $PYTHON tests/guest/linux/boot_test.py
-          ./build/release/bin/mym linux-out/fw_jump.elf linux-out/Image
+        run: $PYTHON tests/guest/linux/boot_test.py ./build/release/bin/mym linux-out
       - uses: actions/download-artifact@v8
         if: ${{ !cancelled() }}
         with:
@@ -167,12 +166,14 @@ jobs:
           path: benchmarks.json
           retention-days: 90
       # The state digests of long runs, for the job below to compare between
-      # hosts (VER-DET-001): the Linux boot and the integer benchmarks.
+      # hosts (VER-DET-001): the Linux boot, with firmware and without, and
+      # the integer benchmarks.
       - name: State digests
         if: ${{ !cancelled() }}
         run: |
           {
             ./build/release/bin/mymharness digest linux-out/fw_jump.elf --raw 0x80200000=linux-out/Image --ticks 2000000
+            ./build/release/bin/mymharness digest linux-out/Image --kernel-boot --ticks 2000000
             ./build/release/bin/mymharness digest bench-out/integer
             ./build/release/bin/mymharness digest bench-out/memory
           } | tee digests.txt
