@@ -325,6 +325,48 @@ that passes milestone 2's pillars on every host:
    ELF loader and the control-protocol decoder (VER-FUZZ-001).
 7. The decision on the assembler library, recorded in `docs/adr`.
 
+### Kernel boot
+
+Kernel boot ([ADR-0008](../adr/0008-kernel-boot-with-a-built-in-sbi.md)) is
+not part of a milestone. It is built beside milestone 3, on a branch of its
+own, because it meets the JIT's work in one place only: the `ecall` case of
+the interpreter's slow path.
+
+The work, in the order it is done, each step with its requirements and tests:
+
+1. The initrd and the command line: kept by the machine, written into the
+   device tree, which is now built again whenever either changes, and given
+   through the C API, the control protocol and `mym run`. They work in
+   firmware boot too.
+2. Kernel boot in the core: reading the header of a kernel, the layout of RAM,
+   the state a hart starts a kernel in, the SBI and its extensions, and the
+   fatal error for a trap that would reach M-mode.
+3. Loading a kernel through the C API, the control protocol and `mym run`.
+4. The Linux boot test with no firmware, in CI beside the one with OpenSBI,
+   and the documentation of how to boot Linux.
+
+When this branch and the JIT meet, three things are checked by hand, since
+neither side's tests can see them alone:
+
+- Compiled code leaves an `ecall` to `Hart::execute_slow`, as it does any
+  instruction that can trap, so that the SBI is entered from one place for
+  both tiers (BEH-DET-001).
+- The debug console's read writes guest RAM. It goes through whatever the JIT
+  requires of a write that is not a hart's own store, so that code compiled
+  from that memory is retired.
+- A kernel boot is added to the programs whose state digests are compared
+  between tier policies (VER-TIER-001).
+
+Left for later:
+
+- With milestone 4, the SBI extensions that several harts need: IPI, remote
+  fence and hart state management. Until then they are reported absent.
+- A registered SBI implementation ID.
+
+Not in scope: a kernel or firmware shipped with mym; compressed, ELF or EFI
+kernels; booting through OpenSBI's `fw_payload` or `fw_dynamic`; and SBI
+extensions that Linux does not need on this machine.
+
 After the milestones, in no fixed order: the GDB stub (possible any time after
 milestone 2), process sandboxing, and the later extensions and devices listed
 in `behaviour.md`.
