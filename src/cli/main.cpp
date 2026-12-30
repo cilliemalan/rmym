@@ -53,6 +53,7 @@ void print_usage(std::FILE* stream) {
         "there is no firmware: mym starts the kernel itself and is its SBI.\n"
         "\n"
         "Options for run:\n"
+        "  --harts <n>                    Number of harts, 1 to 64 (default 1)\n"
         "  --ram <MiB>                    RAM size, 1 to 65536 (default 256)\n"
         "  --instructions-per-tick <n>    Retired instructions per timer tick (default 100)\n"
         "  --tier <auto|interpreter|jit>  Which tier executes guest code (default auto)\n"
@@ -123,7 +124,13 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
             return fail("option " + std::string(argument) + " needs a value");
         }
         const std::string_view value = argv[++index];
-        if (argument == "--ram") {
+        if (argument == "--harts") {
+            const auto number = parse_number(value);
+            if (!number || *number > UINT32_MAX) {
+                return fail("--harts needs a number");
+            }
+            options.config.hart_count = static_cast<std::uint32_t>(*number);
+        } else if (argument == "--ram") {
             const auto number = parse_number(value);
             if (!number) {
                 return fail("--ram needs a number of mebibytes");

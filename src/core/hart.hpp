@@ -2,10 +2,14 @@
 
 #include <atomic>
 #include <cfenv>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <mutex>
+#include <shared_mutex>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "core/bits.hpp"
@@ -22,6 +26,57 @@ class Jit;
 } // namespace jit
 
 class Sbi;
+class Hart;
+
+/// Held by whoever writes guest RAM that compiled code may have been made
+/// from, until the write is done (Hart::note_write).
+using RamWrite = std::unique_lock<std::shared_mutex>;
+
+/// What one hart asks of another, as bits of HartState::posted. The hart
+/// they are posted to acts on them at its next instruction boundary, on its
+/// own thread: nothing but that thread touches a hart's state while a slice
+/// runs (IMP-THR-006).
+namespace post {
+/// The slice is to end early, or the frontend asked it to (IMP-THR-003).
+inline constexpr u32 stop = 1u << 0;
+/// An interrupt line of the hart changed, or its timer was set.
+inline constexpr u32 interrupt = 1u << 1;
+/// A supervisor software interrupt, from the SBI's IPI extension.
+inline constexpr u32 ipi = 1u << 2;
+/// The hart must forget its cached translations: a remote fence.
+inline constexpr u32 fence = 1u << 3;
+/// The hart must stop storing straight to pages that have become
+/// protected (Hart::revoke_writes).
+inline constexpr u32 revoke = 1u << 4;
+/// The hart must be outside compiled code and forget where any is.
+inline constexpr u32 quiesce = 1u << 5;
+/// The hart is to start, as the SBI's hart state management asks.
+inline constexpr u32 start = 1u << 6;
+/// Those whoever posted them waits to see acted on.
+inline constexpr u32 awaited = fence | revoke | quiesce;
+} // namespace post
+
+/// The states of a hart in the SBI's hart state management extension, by
+/// their numbers there.
+namespace hsm {
+inline constexpr u32 started = 0;
+inline constexpr u32 stopped = 1;
+inline constexpr u32 start_pending = 2;
+inline constexpr u32 suspended = 4;
+} // namespace hsm
+
+/// What the harts of one machine share so as to reach and wait for one
+/// another.
+struct HartGroup {
+    Hart* harts = nullptr;
+    u32 count = 0;
+    /// Guards whatever a hart waits on `changed` for.
+    std::mutex mutex;
+    std::condition_variable changed;
+    /// How many harts are blocked on `changed`, waiting for something to be
+    /// posted to them.
+    std::atomic<u32> blocked{0};
+};
 
 /// CSR addresses.
 namespace csr {
@@ -205,8 +260,9 @@ inline constexpr u64 cache_block_size = platform::cache_block_size;
 /// offset. It is a standard-layout structure so that those offsets are
 /// defined, and the assertions below it fix the ones that matter.
 ///
-/// Only the hart's own thread touches it while a slice runs, except `stop_at`
-/// and the external interrupt lines.
+/// Only the hart's own thread touches it while a slice runs, except what is
+/// atomic: `stop_at`, `posted`, the interrupt lines, and the registers of the
+/// CLINT, which any hart may read and write.
 ///
 /// Code outside the hart that changes `privilege`, `mstatus`, `satp` or the
 /// PMP registers directly must call Hart::context_changed afterwards.
@@ -288,6 +344,9 @@ struct HartState {
     /// needs the hart to return to the machine at its next instruction
     /// boundary, from any thread.
     std::atomic<u64> stop_at{0};
+    /// What other harts, and the frontend, have asked of this one and it has
+    /// not yet acted on: bits of `post`.
+    std::atomic<u32> posted{0};
 
     /// The privilege mode: privilege::user, supervisor or machine.
     u32 privilege = privilege::machine;
@@ -329,10 +388,10 @@ struct HartState {
     u8 pmpcfg[pmp::entries] = {};
 
     /// CLINT state for this hart. `mtime` is the clock in ticks plus this
-    /// offset, which a guest write to `mtime` changes.
-    u64 mtime_offset = 0;
-    u64 mtimecmp = 0;
-    bool msip = false;
+    /// offset, which a guest write to `mtime` changes, on every hart alike.
+    std::atomic<u64> mtime_offset{0};
+    std::atomic<u64> mtimecmp{0};
+    std::atomic<bool> msip{false};
     /// The levels of the external interrupt lines, driven by the PLIC.
     std::atomic<bool> meip{false};
     std::atomic<bool> seip{false};
@@ -346,6 +405,14 @@ struct HartState {
     bool landing_pad_expected = false;
     /// Whether the hart is stalled in WFI.
     bool waiting = false;
+
+    /// Where the hart is in the SBI's hart state management: one of `hsm`.
+    /// A hart that is not started executes nothing. Other harts read it.
+    std::atomic<u32> hsm_state{hsm::started};
+    /// Where a hart that is being started is to start, and what it is given
+    /// in a1. Written by the hart that starts it, before it posts the start.
+    u64 start_pc = 0;
+    u64 start_opaque = 0;
 
     bool reservation_valid = false;
     unsigned reservation_size = 0;
@@ -371,6 +438,8 @@ static_assert(offsetof(HartState, clock) == 520);
 // Compiled code reads stop_at with a plain load, as the interpreter's relaxed
 // load is.
 static_assert(sizeof(std::atomic<u64>) == sizeof(u64) && std::atomic<u64>::is_always_lock_free);
+// request_stop posts from a signal handler.
+static_assert(std::atomic<u32>::is_always_lock_free);
 static_assert(sizeof(HartState::TlbEntry) == 32);
 static_assert(sizeof(HartState::FetchTlbEntry) == 16);
 
@@ -383,7 +452,9 @@ inline u8* host_address(u64 address_plus_addend) noexcept {
 }
 
 /// One hart: its state and the interpreter that advances it.
-class Hart : public HartState {
+///
+/// Aligned so that no two harts of a machine share a cache line.
+class alignas(64) Hart : public HartState {
 public:
     /// A store an instruction made, as the trace reports it.
     struct LoggedStore {
@@ -428,8 +499,69 @@ public:
 
     /// To be called before guest RAM at [physical, physical + length) is
     /// written other than by this hart's own stores: compiled code made
-    /// from those bytes is retired (IMP-INV-003).
-    void note_write(u64 physical, u64 length);
+    /// from those bytes is retired (IMP-INV-003). What it returns is kept
+    /// until the write is done: no code is made from that memory meanwhile.
+    [[nodiscard]] RamWrite note_write(u64 physical, u64 length) {
+        RamWrite held;
+        note_write(held, physical, length);
+        return held;
+    }
+    /// The same, for a write in several parts: one `held` for them all.
+    void note_write(RamWrite& held, u64 physical, u64 length);
+
+    /// Makes the hart one of a machine's several, which it then reaches
+    /// through `group`. The group must outlive the hart's use of it.
+    void join(HartGroup* group) noexcept { group_ = group; }
+
+    /// Asks something of the hart, from any thread: one or more bits of
+    /// `post`. The hart acts at its next instruction boundary, and is woken
+    /// if it is blocked. `from` is the hart that asks, on whose thread this
+    /// then is, if it is a hart: one that sleeps wakes at that hart's time
+    /// (BEH-TIME-005).
+    void post(u32 bits, const Hart* from = nullptr) noexcept;
+
+    /// The clock of the hart that last posted to this one since it last
+    /// asked, or UINT64_MAX if none has said. Only the hart's own thread
+    /// calls it.
+    u64 take_posted_clock() noexcept {
+        return posted_clock_.exchange(~u64{0}, std::memory_order_seq_cst);
+    }
+
+    /// Takes what has been posted to the hart. Only the hart's own thread
+    /// calls it.
+    u32 take_posted() noexcept { return posted.exchange(0, std::memory_order_seq_cst); }
+
+    /// Makes run() return at the next instruction boundary, from another
+    /// thread, where nothing more is asked of the hart than that it look
+    /// again at what it runs.
+    void kick() noexcept { stop_at.store(0, std::memory_order_seq_cst); }
+
+    /// Lets the other harts see how far this hart's clock has come. A hart
+    /// that waits follows the clocks of those that run, as it last saw them
+    /// (BEH-TIME-005).
+    void publish_clock() noexcept { published_clock_.store(clock, std::memory_order_seq_cst); }
+    u64 published_clock() const noexcept {
+        return published_clock_.load(std::memory_order_seq_cst);
+    }
+
+    /// Has every store to a page that is protected take the slow path, for
+    /// pages protected since the hart cached them as writable
+    /// (IMP-INV-001).
+    void revoke_writes() noexcept;
+
+    /// The SBI's remote fence: the harts in `targets`, a bit for each, are
+    /// to have forgotten their cached translations before this hart
+    /// executes another instruction. The machine sees to it.
+    void request_fence(u64 targets) noexcept {
+        fence_targets_ |= targets;
+        end_burst();
+    }
+    u64 take_fence_targets() noexcept { return std::exchange(fence_targets_, 0); }
+
+    /// Starts a hart that the SBI's hart state management had stopped, as
+    /// another hart asked: at `start_pc` in S-mode, with its id in a0 and
+    /// `start_opaque` in a1.
+    void start_as_asked() noexcept;
 
     /// Reads a CSR as the guest would from M-mode. Returns false if the CSR
     /// does not exist or cannot be read now.
@@ -467,10 +599,14 @@ public:
     /// trap and returns false.
     bool check_landing_pad();
 
-    u64 mtime() const noexcept { return clock / instructions_per_tick_ + mtime_offset; }
+    u64 mtime() const noexcept {
+        return clock / instructions_per_tick_ + mtime_offset.load(std::memory_order_relaxed);
+    }
 
     /// Sets what mtime reads now. It goes on advancing with the clock.
-    void set_mtime(u64 value) noexcept { mtime_offset = value - clock / instructions_per_tick_; }
+    void set_mtime(u64 value) noexcept {
+        mtime_offset.store(value - clock / instructions_per_tick_, std::memory_order_relaxed);
+    }
 
     /// The smallest value of `clock` beyond the present at which a timer
     /// interrupt becomes pending, or UINT64_MAX if there is none. With
@@ -610,7 +746,7 @@ private:
     bool load_slow(u64 address, unsigned size, u64& value);
     bool store_slow(u64 address, unsigned size, u64 value);
     bool access_split(u64 address, unsigned size, Access access, u64& value);
-    u8* ram_for(u64 address, unsigned size, Access access, u64& physical);
+    u8* ram_for(u64 address, unsigned size, Access access, u64& physical, RamWrite& held);
     bool zero_block(u64 address);
     bool probe_block(u64 address);
 
@@ -618,7 +754,7 @@ private:
     bool load_fast(u64 address, T& value) const noexcept;
     template <typename T>
     bool store_fast(u64 address, T value) const noexcept;
-    u8* guarded_store_target(u64 address, unsigned size);
+    u8* guarded_store_target(u64 address, unsigned size, RamWrite& held);
     bool fetch_fast(u64 address, u32& instruction) const noexcept;
 
     /// How a CSR instruction changes the CSR.
@@ -637,7 +773,7 @@ private:
     bool compute_fp(Op op, u32 instruction);
     void execute_one();
     template <typename T>
-    T* atomic_target(u64 address, Access access, u64& physical);
+    T* atomic_target(u64 address, Access access, u64& physical, RamWrite& held);
     template <typename T>
     bool load_reserved(u32 rd, u64 address);
     template <typename T>
@@ -671,6 +807,13 @@ private:
     /// false.
     u64 fault_cause_ = 0;
     u64 fault_address_ = 0;
+
+    /// The other harts of the machine, or null if there are none.
+    HartGroup* group_ = nullptr;
+    std::atomic<u64> published_clock_{0};
+    std::atomic<u64> posted_clock_{~u64{0}};
+    /// The harts a remote fence is owed to; see request_fence.
+    u64 fence_targets_ = 0;
 
     /// The JIT, or null if the interpreter runs everything.
     jit::Jit* jit_ = nullptr;

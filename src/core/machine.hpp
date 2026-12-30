@@ -1,12 +1,15 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "core/bits.hpp"
@@ -74,7 +77,7 @@ enum class StopReason : u32 {
 
 struct RunResult {
     StopReason reason = StopReason::budget_exhausted;
-    /// The hart concerned, for a breakpoint.
+    /// The hart concerned, where the slice ended early because of one.
     u32 hart = 0;
     /// The guest's exit code, for a power-off.
     u32 exit_code = 0;
@@ -115,10 +118,37 @@ inline constexpr std::size_t max_record_size = 4096;
 inline constexpr std::size_t buffer_limit = std::size_t{1} << 20;
 } // namespace trace
 
+/// The harts of a machine: a fixed number, made in place, since a hart is not
+/// to be moved, and next to one another, as the devices find them.
+class HartArray {
+public:
+    HartArray(u32 count, Bus& bus, u32 instructions_per_tick);
+    ~HartArray();
+
+    HartArray(const HartArray&) = delete;
+    HartArray& operator=(const HartArray&) = delete;
+    HartArray(HartArray&&) = delete;
+    HartArray& operator=(HartArray&&) = delete;
+
+    Hart& operator[](u32 index) noexcept { return harts_[index]; }
+    const Hart& operator[](u32 index) const noexcept { return harts_[index]; }
+    Hart* data() noexcept { return harts_; }
+    u32 size() const noexcept { return count_; }
+    Hart* begin() noexcept { return harts_; }
+    Hart* end() noexcept { return harts_ + count_; }
+
+private:
+    Hart* harts_ = nullptr;
+    u32 count_ = 0;
+};
+
 /// An emulated RISC-V machine: harts, memory and devices.
 ///
-/// One hart, run on the caller's thread, by the interpreter and, where the
-/// tier policy and the host allow, by compiled code.
+/// A machine with one hart runs it on the caller's thread. One with several
+/// runs each on a thread of its own for the length of a slice (IMP-THR-001),
+/// by the interpreter and, where the tier policy and the host allow, by
+/// compiled code. The harts then run in parallel and are brought together
+/// only where one needs something of another: see `bring_together`.
 ///
 /// A machine boots in one of two ways. In firmware boot, which is what it
 /// does unless a kernel is loaded, the images are all there is: the hart
@@ -225,9 +255,10 @@ public:
     /// (VER-TIER-001): of each hart, its registers, program counter,
     /// privilege mode, CSRs, clock, retired-instruction count, reservation
     /// and timer; and, if asked, of RAM, which takes time in proportion to
-    /// the RAM in use. Two machines that were given the same images and the
-    /// same operations have the same digest, whatever tier ran them. Call it
-    /// between slices.
+    /// the RAM in use. Two one-hart machines that were given the same images
+    /// and the same operations have the same digest, whatever tier ran them,
+    /// and so have two machines of several harts whose harts did nothing to
+    /// one another (BEH-DET-004). Call it between slices.
     u64 digest(bool with_memory);
 
     /// Turns the instruction trace on or off. Records not yet read are kept.
@@ -282,6 +313,58 @@ private:
         u64 memory_size = 0;
     };
 
+    /// How a hart's part of a slice ended. The reasons a slice can stop for
+    /// (BEH-RUN-001), and two that are no reason of the hart's own.
+    enum class End : u8 {
+        /// It has not ended.
+        none,
+        budget,
+        idle,
+        breakpoint,
+        power_off,
+        reset,
+        stop_requested,
+        fatal,
+        trace_full,
+        /// Another hart ended the slice early (IMP-THR-003).
+        halted,
+    };
+
+    /// The hart's state before the step being traced.
+    struct TraceSnapshot {
+        u64 pc = 0;
+        u32 privilege = 0;
+        u32 instruction = 0;
+        u64 x[32] = {};
+        u64 f[32] = {};
+        std::vector<u64> csrs;
+    };
+
+    /// What the machine keeps for each hart, beside the hart.
+    struct Runner {
+        /// Sorted.
+        std::vector<u64> breakpoints;
+        TraceSnapshot trace_before;
+        /// The thread the hart runs on, in a machine of several.
+        std::thread thread;
+        End ended = End::none;
+
+        // Under the group's mutex, in a machine of several harts.
+        /// Not executing, and sure to act on whatever is posted to it before
+        /// it executes again: its part of the slice is done, or it sleeps,
+        /// or it waits for other harts itself.
+        bool parked = true;
+        /// Done with the slice.
+        bool finished = true;
+        /// Asleep, waiting for an interrupt (IMP-THR-005).
+        bool sleeping = false;
+        /// What a sleeping hart's clock is to be when it wakes of itself.
+        u64 sleeps_until = 0;
+        /// The clock value at which this hart must tell the sleepers that
+        /// it has come that far. Read by the hart without the mutex.
+        std::atomic<u64> tell_at{~u64{0}};
+    };
+
     void require_fresh() const;
     void require_fits(u64 address, u64 size) const;
     void require_hart(u32 hart) const;
@@ -289,22 +372,51 @@ private:
     void require_room(const Layout& layout) const;
     void place(u64 address, std::span<const u8> bytes, u64 zero_tail = 0);
     u64 entry() const noexcept;
-    RunResult advance(u64 end, bool stepping);
-    StopReason run_hart(u64 end, bool stepping);
-    bool is_breakpoint(u64 address) const noexcept;
-    void trace_begin();
-    void trace_end(u8 kind);
+    u64 time() const noexcept;
+    RunResult advance(u64 end, std::optional<u32> step);
+    void run_slice(u32 index, u64 end, bool stepping);
+    End run_hart(u32 index, u64 end, bool stepping);
+    End act_on_posted(u32 index);
+    void apply_posted(Hart& hart, u32 bits);
+    void settle();
+    void bring_together(u32 index, u64 targets, u32 bits);
+    void sync_jit(u32 index);
+    bool sleep_until(u32 index, u64 target);
+    bool others_have_reached(u32 index, u64 target);
+    void halt_others(u32 index) noexcept;
+    void start_threads();
+    void hart_thread(u32 index);
+    void trace_begin(u32 index);
+    void trace_end(u32 index, u8 kind);
 
     MachineConfig config_;
     Bus bus_;
     Uart uart_;
-    Clint clint_;
     Power power_;
-    Sbi sbi_;
-    Hart hart_;
+    HartArray harts_;
+    /// How the harts of a machine of several reach one another. Its mutex
+    /// guards the state of the slice below.
+    HartGroup group_;
+    Clint clint_;
     Plic plic_;
+    Sbi sbi_;
     /// Null if the interpreter runs everything.
     std::unique_ptr<jit::Jit> jit_;
+    std::unique_ptr<Runner[]> runners_;
+
+    // The slice in progress, in a machine of several harts.
+    /// Wakes the harts' threads for a slice, or to end.
+    std::condition_variable slice_begins_;
+    u64 slice_number_ = 0;
+    u64 slice_end_ = 0;
+    /// Harts that have not finished the slice.
+    u32 running_ = 0;
+    bool quitting_ = false;
+    /// Whether the harts run together, on their threads, and so may have to
+    /// wait for one another.
+    bool together_ = false;
+    /// Set when a hart ends the slice early: the others end it too.
+    std::atomic<bool> halt_{false};
 
     Layout layout_;
     std::vector<Image> images_;
@@ -316,23 +428,15 @@ private:
 
     State state_ = State::fresh;
     std::atomic<bool> stop_requested_{false};
-    /// Sorted.
-    std::vector<u64> breakpoints_;
 
     bool tracing_ = false;
-    /// Unread trace records, from trace_read_offset_ on.
+    /// Unread trace records, from trace_read_offset_ on. Harts append to
+    /// them under the mutex, in the order they come to it.
+    std::mutex trace_mutex_;
     std::vector<u8> trace_;
     std::size_t trace_read_offset_ = 0;
-    /// The hart's state before the step being traced.
-    struct TraceSnapshot {
-        u64 pc = 0;
-        u32 privilege = 0;
-        u32 instruction = 0;
-        u64 x[32] = {};
-        u64 f[32] = {};
-        std::vector<u64> csrs;
-    };
-    TraceSnapshot trace_before_;
+    /// How many bytes of them there are.
+    std::atomic<std::size_t> trace_unread_{0};
 };
 
 } // namespace mym

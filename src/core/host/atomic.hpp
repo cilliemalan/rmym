@@ -58,4 +58,15 @@ inline u64 atomic_load(const u64* address) noexcept {
 #endif
 }
 
+/// Stores a pointer that other threads, or code they run, may be reading:
+/// they see the old value or the new, never a part of each.
+inline void atomic_store(const void** address, const void* value) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    // An aligned volatile store of a pointer is atomic on every Windows host.
+    *reinterpret_cast<const void* volatile*>(address) = value;
+#else
+    __atomic_store_n(address, value, __ATOMIC_RELAXED);
+#endif
+}
+
 } // namespace mym::host

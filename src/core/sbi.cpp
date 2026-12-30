@@ -17,11 +17,16 @@ constexpr u64 extension_base = 0x10;
 constexpr u64 extension_timer = 0x5449'4d45;   // "TIME"
 constexpr u64 extension_reset = 0x5352'5354;   // "SRST"
 constexpr u64 extension_console = 0x4442'434e; // "DBCN"
+constexpr u64 extension_ipi = 0x73'5049;       // "sPI"
+constexpr u64 extension_fence = 0x5246'4e43;   // "RFNC"
+constexpr u64 extension_hart = 0x48'534d;      // "HSM"
 
 // Errors, in a0.
 constexpr u64 success = 0;
 constexpr u64 not_supported = static_cast<u64>(i64{-2});
 constexpr u64 invalid_parameter = static_cast<u64>(i64{-3});
+constexpr u64 invalid_address = static_cast<u64>(i64{-5});
+constexpr u64 already_available = static_cast<u64>(i64{-6});
 
 /// Version 2.0: the major version above bit 24, the minor below.
 constexpr u64 specification_version = u64{2} << 24;
@@ -55,9 +60,29 @@ constexpr u64 console_write_byte = 2;
 /// the host more than a page of work (BEH-SEC-002).
 constexpr u64 console_chunk = platform::page_size;
 
+constexpr u64 ipi_send = 0;
+
+constexpr u64 fence_instructions = 0;
+constexpr u64 fence_translations = 1;
+constexpr u64 fence_translations_of_space = 2;
+
+constexpr u64 hart_start = 0;
+constexpr u64 hart_stop = 1;
+constexpr u64 hart_status = 2;
+constexpr u64 hart_suspend = 3;
+/// The suspend types that exist without a platform defining more: one that
+/// keeps the hart's state, and one that does not.
+constexpr u64 suspend_retentive = 0;
+constexpr u64 suspend_non_retentive = 0x8000'0000u;
+
+/// A hart mask base that means every hart.
+constexpr u64 every_hart = ~u64{0};
+
 constexpr bool is_implemented(u64 extension) noexcept {
     return extension == extension_base || extension == extension_timer ||
-           extension == extension_reset || extension == extension_console;
+           extension == extension_reset || extension == extension_console ||
+           extension == extension_ipi || extension == extension_fence ||
+           extension == extension_hart;
 }
 
 // Registers, by number.
@@ -89,6 +114,9 @@ void Sbi::start(Hart& hart) const {
     hart.mtimecmp = ~u64{0};
     hart.privilege = privilege::supervisor;
     hart.context_changed();
+    // One hart enters the kernel, which starts the others when it is ready
+    // for them (BEH-BOOT-008).
+    hart.hsm_state.store(hart.id() == 0 ? hsm::started : hsm::stopped, std::memory_order_seq_cst);
 }
 
 void Sbi::call(Hart& hart) {
@@ -106,6 +134,15 @@ void Sbi::call(Hart& hart) {
         break;
     case extension_console:
         result = console(hart, function);
+        break;
+    case extension_ipi:
+        result = ipi(hart, function);
+        break;
+    case extension_fence:
+        result = remote_fence(hart, function);
+        break;
+    case extension_hart:
+        result = hart_state(hart, function);
         break;
     default:
         break; // BEH-SBI-003
@@ -206,7 +243,7 @@ Sbi::Result Sbi::console(Hart& hart, u64 function) {
         }
         // The one place the SBI writes guest memory. Code compiled from it
         // is retired first (IMP-INV-003).
-        hart.note_write(hart.x[a1], length);
+        const RamWrite held = hart.note_write(hart.x[a1], length);
         const std::size_t count = uart_.receive(bytes, static_cast<std::size_t>(length));
         hart.note_stored(hart.x[a1], bytes, count);
         return {success, count};
@@ -214,6 +251,139 @@ Sbi::Result Sbi::console(Hart& hart, u64 function) {
     case console_write_byte: {
         const u8 byte = static_cast<u8>(hart.x[a0]);
         uart_.transmit(&byte, 1);
+        return {success, 0};
+    }
+    default:
+        return {not_supported, 0};
+    }
+}
+
+/// The harts a call names, a bit for each: bit i of `mask` is hart
+/// `base` + i, and a base of all ones is every hart. False if it names a
+/// hart the machine does not have.
+bool Sbi::named_harts(u64 mask, u64 base, u64& harts) const noexcept {
+    const u64 all = hart_count_ >= 64 ? ~u64{0} : (u64{1} << hart_count_) - 1;
+    if (base == every_hart) {
+        harts = all;
+        return true;
+    }
+    if (base >= hart_count_) {
+        return false;
+    }
+    const u64 named = mask << base;
+    if ((named >> base) != mask || (named & ~all) != 0) {
+        return false;
+    }
+    harts = named;
+    return true;
+}
+
+// BEH-SBI-008.
+Sbi::Result Sbi::ipi(Hart& hart, u64 function) {
+    if (function != ipi_send) {
+        return {not_supported, 0};
+    }
+    u64 targets = 0;
+    if (!named_harts(hart.x[a0], hart.x[a1], targets)) {
+        return {invalid_parameter, 0};
+    }
+    for (u32 index = 0; index < hart_count_; ++index) {
+        Hart& target = harts_[index];
+        // A hart that is not started takes no interrupts, and is given none
+        // to find when it starts.
+        if (((targets >> index) & 1) == 0 ||
+            target.hsm_state.load(std::memory_order_seq_cst) == hsm::stopped) {
+            continue;
+        }
+        if (&target == &hart) {
+            hart.mip |= interrupt::ssi;
+            hart.end_burst();
+        } else {
+            // A hart that waits takes the interrupt at the time it is sent.
+            target.post(post::ipi, &hart);
+        }
+    }
+    return {success, 0};
+}
+
+// BEH-SBI-009.
+Sbi::Result Sbi::remote_fence(Hart& hart, u64 function) {
+    if (function != fence_instructions && function != fence_translations &&
+        function != fence_translations_of_space) {
+        return {not_supported, 0}; // the rest are the hypervisor's
+    }
+    u64 targets = 0;
+    if (!named_harts(hart.x[a0], hart.x[a1], targets)) {
+        return {invalid_parameter, 0};
+    }
+    if (function == fence_instructions) {
+        // Nothing to do: no hart keeps anything of an instruction that a
+        // store does not retire at once, on every hart (IMP-INV-002).
+        return {success, 0};
+    }
+    // Whatever range and address space are named, everything is forgotten:
+    // more than was asked, which a fence allows.
+    const u64 self = u64{1} << hart.id();
+    if ((targets & self) != 0) {
+        hart.flush_tlb();
+    }
+    if ((targets & ~self) != 0) {
+        hart.request_fence(targets & ~self);
+    }
+    return {success, 0};
+}
+
+// BEH-SBI-010.
+Sbi::Result Sbi::hart_state(Hart& hart, u64 function) {
+    switch (function) {
+    case hart_start: {
+        const u64 id = hart.x[a0];
+        if (id >= hart_count_) {
+            return {invalid_parameter, 0};
+        }
+        if (!bus_.in_ram(hart.x[a1], 2)) {
+            return {invalid_address, 0};
+        }
+        Hart& target = harts_[id];
+        u32 expected = hsm::stopped;
+        if (!target.hsm_state.compare_exchange_strong(expected, hsm::start_pending,
+                                                      std::memory_order_seq_cst)) {
+            return {already_available, 0};
+        }
+        // The target reads these once it sees the start posted, and nobody
+        // else writes them while it is pending.
+        target.start_pc = hart.x[a1];
+        target.start_opaque = hart.x[a2];
+        target.post(post::start, &hart); // it starts at the time it is started
+        return {success, 0};
+    }
+    case hart_stop:
+        // The hart executes nothing more until another starts it, which
+        // gives it a new program counter: the call does not return.
+        hart.hsm_state.store(hsm::stopped, std::memory_order_seq_cst);
+        hart.end_burst();
+        return {success, 0};
+    case hart_status: {
+        const u64 id = hart.x[a0];
+        if (id >= hart_count_) {
+            return {invalid_parameter, 0};
+        }
+        return {success, harts_[id].hsm_state.load(std::memory_order_seq_cst)};
+    }
+    case hart_suspend: {
+        // Both arguments that matter are 32 bits wide.
+        const u64 type = static_cast<u32>(hart.x[a0]);
+        if (type == suspend_non_retentive) {
+            return {not_supported, 0};
+        }
+        if (type != suspend_retentive) {
+            return {invalid_parameter, 0};
+        }
+        // A suspend that keeps the hart's state is a wait for an interrupt,
+        // and the call returns when the wait ends.
+        hart.waiting = true;
+        hart.hsm_state.store(hsm::suspended, std::memory_order_seq_cst);
+        hart.end_burst();
         return {success, 0};
     }
     default:

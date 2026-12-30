@@ -5,7 +5,12 @@
 namespace mym::host {
 
 Memory::Memory(std::size_t size)
-    : data_(host_reserve(size)), size_(size), committed_((size + chunk_size - 1) / chunk_size) {}
+    : data_(host_reserve(size)), size_(size), chunks_((size + chunk_size - 1) / chunk_size),
+      committed_(new std::atomic<bool>[chunks_]) {
+    for (std::size_t chunk = 0; chunk < chunks_; ++chunk) {
+        committed_[chunk].store(false, std::memory_order_relaxed);
+    }
+}
 
 Memory::~Memory() {
     host_release(data_, size_);
@@ -17,15 +22,19 @@ std::size_t Memory::chunk_bytes(std::size_t chunk) const noexcept {
 }
 
 void Memory::commit_chunk(std::size_t chunk) {
+    const std::lock_guard lock(commit_mutex_);
+    if (committed_[chunk].load(std::memory_order_relaxed)) {
+        return; // another thread got here first
+    }
     host_commit(data_ + chunk * chunk_size, chunk_bytes(chunk));
-    committed_[chunk] = true;
+    committed_[chunk].store(true, std::memory_order_release);
 }
 
 void Memory::clear() {
-    for (std::size_t chunk = 0; chunk < committed_.size(); ++chunk) {
-        if (committed_[chunk]) {
+    for (std::size_t chunk = 0; chunk < chunks_; ++chunk) {
+        if (committed_[chunk].load(std::memory_order_relaxed)) {
             host_discard(data_ + chunk * chunk_size, chunk_bytes(chunk));
-            committed_[chunk] = false;
+            committed_[chunk].store(false, std::memory_order_relaxed);
         }
     }
 }

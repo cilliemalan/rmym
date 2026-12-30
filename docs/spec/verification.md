@@ -37,7 +37,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | BEH-ARCH | 1, 2, 3 | |
 | BEH-FP-001 to 004 | 1, 2, 3, 4 | |
 | BEH-FP-005 | none | Best effort; must never be asserted (VER-FP-001). |
-| BEH-ATOM | 1, 2, 5 | Concurrency by the multi-hart stress test. |
+| BEH-ATOM | 1, 2, 5 | Concurrency by machines of several harts in the unit tests, and by Linux on several. |
 | BEH-DET-001 | 1, 4 | The digests of every tier policy are compared. |
 | BEH-DET-002, 003 | 1, 5 | Repeat-run and cross-host comparison (VER-DET-001). |
 | BEH-DET-004 | review | Interleaving cannot be asserted; per-hart behaviour is covered by 3 and 4. |
@@ -55,10 +55,10 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | IMP-SEAM, IMP-INT, IMP-MEM | 1, 3, 4 | |
 | IMP-TRACE | 1, 3 | The differential tests consume the trace. |
 | IMP-JIT, IMP-INV | 1, 4, 5 | |
-| IMP-THR | 1, 5 from milestone 4 | Run under a thread sanitizer build. |
+| IMP-THR | 1, 5 | Run under a thread sanitizer build. |
 | IMP-SNAP | 1 from milestone 4 | |
-| BEH-ATOM-004 | 5 from milestone 4 | A memory model only shows between harts. |
-| BEH-TIME-007 | 1, 5 from milestone 4 | Needs a second hart. |
+| BEH-ATOM-004 | 5 | A memory model only shows between harts: Linux on several. |
+| BEH-TIME-007 | 1, 5 | |
 | BEH-DEV-040 to 060 | 1, 5 from milestone 5 | The framebuffer, input and block devices. |
 | INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 5 | The framebuffer. |
 | INT-CFG-004 | 1, 4 | The digests of every tier policy are compared. |
@@ -66,7 +66,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | IMP-SEAM-002 | 1, 4 | |
 | IMP-JIT-012 | 1 | On the hosts of CI that have no backend. |
 | IMP-JIT-005 | review | A permission, which the JIT does not use. |
-| IMP-JIT-023 | 5 from milestone 4 | It only shows between harts. With one hart, the hart itself publishes and retires. |
+| IMP-JIT-023 | 1, 5 | Between harts: machines of several in the unit tests, and Linux on several. |
 | INT-GEN-003, INT-DBG-006, INT-C-002 | review | Each says what mym does not promise or contain, or what a caller must not do. |
 | IMP-INT-002, IMP-INT-003 | review | An ordering of the work and a permission. |
 

@@ -164,12 +164,16 @@ Guest floating point executes on the host FPU
   count on that hart.
 - **BEH-TIME-005** A hart waiting in WFI consumes its budget without retiring
   instructions: its time jumps to its next timer deadline or to the end of the
-  slice, whichever comes first.
+  slice, whichever comes first. Among several harts it makes that jump once
+  no hart that is still running is behind the time it jumps to, so that
+  nothing they do could have ended its wait earlier; and where another hart
+  does end its wait, its time has meanwhile come to about that hart's.
 - **BEH-TIME-006** Frontend input and external interrupts caused by it must
   take effect only at a slice boundary.
 - **BEH-TIME-007** An inter-hart software interrupt becomes pending on the
   target hart at an unspecified point no later than the end of the slice in
-  which it was raised.
+  which it was raised. The same holds of whatever else one hart asks of
+  another: between slices nothing is left on its way.
 - **BEH-TIME-008** A trap consumes the guest time of one retired instruction
   without retiring one. Guest time therefore advances whatever the guest does,
   and a guest that only ever traps still uses up its slice (BEH-SEC-002).
@@ -181,7 +185,7 @@ Guest floating point executes on the host FPU
   | Stop reason | Meaning |
   |---|---|
   | Budget exhausted | Every hart used its budget. |
-  | Idle | Every hart is in WFI and none has a timer deadline pending. |
+  | Idle | Every hart is in WFI, or stopped (BEH-SBI-010), and none has a timer deadline pending. |
   | Breakpoint | A hart reached a frontend breakpoint or finished a single step. |
   | Power-off | The guest requested power-off; carries the guest's exit code. |
   | Reset | The guest requested a reset. |
@@ -193,8 +197,15 @@ Guest floating point executes on the host FPU
   (BEH-TIME-005). The stop reason tells the frontend that further slices are
   pointless until it has input to supply.
 
+  Where the harts of a slice stop for different reasons, the slice's is the
+  first of theirs in this order: fatal error, power-off, reset, breakpoint,
+  trace full, stop requested, budget exhausted, idle.
+
 - **BEH-RUN-002** When a slice ends early, every hart must be stopped at an
   instruction boundary, and the slice's unused time must not have passed.
+  The harts stop where each of them is, which is not at one time: the
+  machine's time is then that of the hart that came furthest, and in the next
+  slice the others run until they are level with it.
 - **BEH-RUN-003** After power-off or a fatal error the machine must refuse to
   run further slices. After a reset stop reason the machine is in its reset
   state with its images reloaded.
@@ -244,10 +255,12 @@ and is the SBI it calls.
   header, or does not fit, is refused. A kernel boot has no ELF image and no
   stated entry point: either is refused where there is a kernel, and a kernel
   where there is either. Raw images may accompany a kernel.
-- **BEH-BOOT-008** At reset in a kernel boot every hart must be at the first
+- **BEH-BOOT-008** At reset in a kernel boot hart 0 must be at the first
   instruction of the kernel in S-mode, with `a0` holding its hart id, `a1` the
   address of the device tree, `satp` zero and interrupts off: `sie` zero and
-  `sstatus.SIE` clear. The rest is as OpenSBI leaves a hart on this machine,
+  `sstatus.SIE` clear. The other harts are in the same state but stopped:
+  they execute nothing until the kernel starts them (BEH-SBI-010), as a
+  kernel expects of firmware that has hart state management. The rest is as OpenSBI leaves a hart on this machine,
   so that a kernel sees the same in either boot: `sstatus.FS` dirty, `stvec`
   at the kernel, `scounteren` allowing U-mode `time`, `stimecmp` zero, every
   counter and Sstc enabled for S-mode, the cache-block instructions enabled,
@@ -283,10 +296,11 @@ on this machine and no more.
   to 15, patch in bits 0 to 7), the machine's `mvendorid`, `marchid` and
   `mimpid`, and for each extension whether it is implemented.
 - **BEH-SBI-003** The extensions are base, timer (`TIME`), system reset
-  (`SRST`) and debug console (`DBCN`). A call to any other extension, or to a
-  function one of these lacks, returns the not-supported error and does
-  nothing. Absent in particular are the legacy calls, and the IPI, remote
-  fence and hart state management extensions, which wait for several harts.
+  (`SRST`), debug console (`DBCN`) and, for a kernel that runs on several
+  harts, IPI (`sPI`), remote fence (`RFNC`) and hart state management
+  (`HSM`). A call to any other extension, or to a function one of these
+  lacks, returns the not-supported error and does nothing. Absent in
+  particular are the legacy calls.
 - **BEH-SBI-004** The timer extension's one function sets `stimecmp`. The
   supervisor timer interrupt is then pending exactly while `time` has reached
   that value (Sstc), so setting a later one also clears it.
@@ -302,7 +316,32 @@ on this machine and no more.
   and returns how many bytes it moved. Memory that is not wholly RAM returns
   the invalid-parameter error.
 - **BEH-SBI-007** The SBI has no state of its own. What a call changes is
-  state of the hart or of a device, and so is in a digest of the machine.
+  state of a hart or of a device, and so is in a digest of the machine. Which
+  harts are started is state of the harts.
+- **BEH-SBI-008** The IPI extension's one function makes the supervisor
+  software interrupt pending on each hart it names that is started
+  (BEH-TIME-007). Harts are named as the specification says, by a mask and
+  the number of the hart its first bit stands for, or all of them by a base
+  of all ones; a call that names a hart the machine does not have returns the
+  invalid-parameter error and does nothing.
+- **BEH-SBI-009** The remote fence extension has the functions for
+  instructions (`remote_fence_i`) and for translations (`remote_sfence_vma`,
+  with and without an address space), and names harts as the IPI extension
+  does. When a fence of translations returns, no hart named executes another
+  instruction with a translation it had cached before: each forgets all of
+  them, whatever range was named. A fence of instructions has nothing to do,
+  since a store to code is seen by every hart without one (IMP-INV-002). The
+  functions for a hypervisor's guests are not supported.
+- **BEH-SBI-010** Hart state management starts, stops and suspends harts.
+  A hart that is stopped executes nothing and takes no interrupt. Starting
+  one puts it at the address given, in S-mode, with its hart id in `a0`, the
+  caller's value in `a1`, `satp` zero and `sstatus.SIE` clear; a hart that is
+  not stopped returns the already-available error, a hart the machine does
+  not have the invalid-parameter error, and an address outside RAM the
+  invalid-address error. A hart stops itself, and the call does not return.
+  The status of a hart is started, stopped, start pending or suspended. A
+  suspend that keeps the hart's state is a wait for an interrupt, as WFI is,
+  and returns when it ends; one that does not keep it is not supported.
 
 ## Memory map
 
@@ -341,9 +380,10 @@ of each: bytes, events and files.
 ### CLINT
 
 - **BEH-DEV-010** The device must provide `msip`, `mtimecmp` per hart and
-  `mtime` at the SiFive CLINT register layout. `mtime` reads follow
-  BEH-TIME-004. A guest may write `mtime`; it then advances from the
-  value written, still only as instructions retire (BEH-TIME-001).
+  `mtime` at the SiFive CLINT register layout. Any hart may read and write
+  any hart's registers. `mtime` reads follow BEH-TIME-004. A guest may write
+  `mtime`, which sets it for every hart; it then advances from the value
+  written, still only as instructions retire (BEH-TIME-001).
 
 ### PLIC
 

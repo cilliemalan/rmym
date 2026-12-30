@@ -8,6 +8,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <shared_mutex>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,6 +34,10 @@ struct Options {
     std::size_t cache_size = 0;
     /// The size of guest RAM in bytes.
     u64 ram_size = 0;
+    /// How many harts run its code. With more than one, what must not happen
+    /// under a running hart waits for the machine to bring the harts
+    /// together (begin_sync).
+    u32 harts = 1;
 };
 
 /// Compiled code for one place a hart can be: an address, in a translation
@@ -66,14 +72,66 @@ struct Entry {
 /// IMP-INV-004): the code cache, what is in it, the threads that compile
 /// for it, and the retiring of code whose source a guest writes over.
 ///
-/// A machine has one. Everything but the compiling itself is done on the
-/// hart's thread, between visits to compiled code: publishing a region,
-/// linking it, and discarding the cache when it is full. Retiring a region
-/// can happen while the hart is inside compiled code, on its way through
-/// the interpreter's slow path for a store; nothing is taken from under it
-/// then, and it leaves at once.
+/// A machine has one, which all its harts share. Everything but the
+/// compiling itself is done on a hart's thread, between its visits to
+/// compiled code: publishing a region, linking it, and discarding the cache
+/// when it is full. Retiring a region can happen while harts are inside
+/// compiled code, the retiring one on its way through the interpreter's slow
+/// path for a store; nothing is taken from under them then, and each leaves
+/// at its next check (IMP-JIT-023).
+///
+/// Its tables are guarded by one lock, so any hart may call anything here at
+/// any time (IMP-THR-006). Two things need more than the lock when there are
+/// several harts, because they need every hart to have done something first:
+///
+/// - Before a region is made from a page, no hart may still be storing to
+///   the page without its stores being noticed. So the page is first only
+///   marked, and compiling from it waits until every hart has given up
+///   whatever let it store there directly.
+/// - Before the cache is discarded, no hart may be inside compiled code.
+///
+/// For both the JIT asks for a sync (sync_wanted), which the machine
+/// carries out when a hart next returns to it: begin_sync, then the harts
+/// brought to where they must be, then finish_sync. With one hart there is
+/// nobody to wait for, and both happen at once.
 class Jit {
 public:
+    /// What a hart must do after asking for a region.
+    enum class Asked : u8 {
+        nothing,
+        /// The page the region is in became protected: the hart must forget
+        /// that it may store to it directly. Only with one hart.
+        newly_protected,
+    };
+
+    /// What a hart finds when it looks a key up.
+    enum class Found : u8 {
+        /// Compiled: here it is.
+        code,
+        /// Not compiled, and not asked for.
+        nothing,
+        /// Not compiled, and not to be asked for: it has been already, or
+        /// there is nothing there to compile, or the cache is being
+        /// discarded.
+        unwanted,
+    };
+
+    /// Held by whoever writes guest RAM that compiled code may have been
+    /// made from, from before_write until the write is done, so that no
+    /// region is made from the page meanwhile.
+    using WriteLock = std::unique_lock<std::shared_mutex>;
+
+    /// What a sync is to do; see begin_sync.
+    struct Sync {
+        /// Pages whose stores every hart must have noticed from now on, and
+        /// what version of each was marked.
+        std::vector<std::pair<u64, u32>> pages;
+        bool discard = false;
+
+        bool revoke() const noexcept { return !pages.empty(); }
+        explicit operator bool() const noexcept { return discard || !pages.empty(); }
+    };
+
     /// The function that runs compiled code until it leaves.
     using Enter = void (*)(HartState* state, const void* code);
 
@@ -89,55 +147,55 @@ public:
     bool forced() const noexcept { return options_.forced; }
     Enter enter() const noexcept { return enter_; }
 
-    /// The compiled code for a key, or null.
-    const Entry* find(const Key& key) const noexcept {
-        const auto found = regions_.find(key);
-        return found == regions_.end() ? nullptr : &found->second;
-    }
+    /// Looks for the compiled code of a key, and gives it in `entry` if
+    /// there is some. The code stays where it is until the cache is
+    /// discarded, whatever becomes of the region.
+    Found find(const Key& key, Entry& entry) const;
 
     /// Asks for the region at a key to be compiled, in the background. The
     /// page it is in, at physical address `physical_page` and at
-    /// `page_bytes` in host memory, becomes protected against writes: the
-    /// caller must then forget that any hart may store to it directly.
-    /// Returns whether the page was newly protected.
-    bool request(const Key& key, u64 physical_page, const u8* page_bytes);
+    /// `page_bytes` in host memory, becomes protected against writes.
+    Asked request(const Key& key, u64 physical_page, const u8* page_bytes);
 
     /// Compiles the region at a key now, on this thread, and publishes it.
-    /// Returns null if there is nothing there to compile. `newly_protected`
-    /// is as request() returns.
-    const Entry* compile_now(const Key& key, u64 physical_page, const u8* page_bytes,
-                             bool& newly_protected);
+    /// Returns nothing if there is nothing there to compile, or if it must
+    /// wait for a sync. `asked` is as request() returns.
+    std::optional<Entry> compile_now(const Key& key, u64 physical_page, const u8* page_bytes,
+                                     Asked& asked);
 
     /// Whether any region has been compiled in the background and awaits
     /// publish().
     bool has_results() const noexcept { return results_ready_.load(std::memory_order_relaxed); }
 
     /// Puts regions compiled in the background where harts can find them.
-    /// Must not be called while any hart is inside compiled code.
     void publish();
 
-    /// Makes the jump that link `slot` stands for go straight to a region.
-    void link(i32 slot, const Entry& entry) noexcept;
+    /// Makes the jump that link `slot` stands for go straight to the region
+    /// found for a key, if that is still the region for it.
+    void link(i32 slot, const Key& key, const Entry& entry);
 
     /// Whether stores to the page at a physical address must take the slow
     /// path, because compiled code was made from it (IMP-INV-001).
     bool is_protected(u64 physical) const noexcept {
         const u64 page = (physical - platform::ram_base) >> platform::page_shift;
-        return page < pages_in_ram_ && ((protected_[page / 64] >> (page % 64)) & 1) != 0;
+        return page < pages_in_ram_ && is_protected_page(page);
     }
 
     /// To be called before guest memory at [physical, physical + length) is
     /// written, by any means: retires the compiled code made from those
-    /// bytes, if there is any (IMP-INV-001, IMP-INV-003).
-    void before_write(u64 physical, u64 length) {
+    /// bytes, if there is any (IMP-INV-001, IMP-INV-003). If the memory is
+    /// of a page compiled code may be made from, `lock` is held from then
+    /// on, and the caller keeps it until the write is done. One lock serves
+    /// any number of calls.
+    void before_write(WriteLock& lock, u64 physical, u64 length) {
         if (length == 0) {
             return;
         }
         const u64 first = (physical - platform::ram_base) >> platform::page_shift;
         const u64 last = (physical + length - 1 - platform::ram_base) >> platform::page_shift;
         for (u64 page = first; page <= last && page < pages_in_ram_; ++page) {
-            if (((protected_[page / 64] >> (page % 64)) & 1) != 0) [[unlikely]] {
-                written(page, physical, length);
+            if (is_protected_page(page)) [[unlikely]] {
+                written(lock, page, physical, length);
             }
         }
     }
@@ -145,7 +203,23 @@ public:
     /// Changes whenever compiled code is retired. A hart that sees it change
     /// forgets what its jump cache holds and leaves compiled code
     /// (IMP-JIT-023).
-    u32 retirements() const noexcept { return retirements_.load(std::memory_order_relaxed); }
+    u32 retirements() const noexcept { return retirements_.load(std::memory_order_seq_cst); }
+
+    /// Whether the JIT waits for a sync: the hart that sees it returns to
+    /// the machine, which carries the sync out.
+    bool sync_wanted() const noexcept { return sync_wanted_.load(std::memory_order_relaxed); }
+
+    /// Says what the sync that is wanted must do, and from then on wants
+    /// none. If it is to discard the cache, no hart finds compiled code from
+    /// now until finish_sync. The caller then has every hart notice stores
+    /// to protected pages, if the sync has pages, and has every hart leave
+    /// compiled code and forget what it knows of it, if it discards; and
+    /// then calls finish_sync.
+    Sync begin_sync();
+
+    /// Completes a sync: regions asked for in its pages are now compiled,
+    /// and the cache is discarded if that was wanted.
+    void finish_sync(const Sync& sync);
 
     /// Discards all compiled code (IMP-JIT-024). Must not be called while
     /// any hart is inside compiled code.
@@ -157,9 +231,27 @@ public:
     u64 discards() const noexcept { return discards_; }
 
 private:
+    /// A region asked for while its page waits for a sync.
+    struct Request {
+        Key key;
+        const u8* page_bytes = nullptr;
+    };
+
     /// What is known of a page of RAM that compiled code was made from.
     struct Page {
+        enum class State : u8 {
+            /// Not protected: harts may store to it directly.
+            open,
+            /// Protected, but some hart may not know it yet: nothing is
+            /// compiled from it until a sync has told them all.
+            arming,
+            /// Protected, and every store to it is noticed.
+            armed,
+        };
+        State state = State::open;
         std::vector<Key> regions;
+        /// Regions to compile once it is armed.
+        std::vector<Request> requests;
         /// Which of its bytes regions were made from, a bit for every two.
         std::array<u64, platform::page_size / 2 / 64> coverage{};
         /// Changes when its regions are retired, so that one still being
@@ -190,16 +282,30 @@ private:
         std::array<u64, platform::page_size / 2 / 64> coverage{};
     };
 
-    std::unique_ptr<Job> make_job(const Key& key, u64 physical_page, const u8* page_bytes,
-                                  bool& newly_protected);
+    bool is_protected_page(u64 page) const noexcept {
+        return ((protected_[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1) != 0;
+    }
+    void set_protected(u64 page, bool on) noexcept;
+    Page* prepare(const Key& key, u64 physical_page, Asked& asked);
+    std::unique_ptr<Job> make_job(const Key& key, u64 page_index, Page& page, const u8* page_bytes);
+    void enqueue(std::unique_ptr<Job> job);
     Result compile(const Job& job) const;
-    const Entry* place(Result& result);
-    void written(u64 page_index, u64 physical, u64 length);
+    std::optional<Entry> place(Result& result);
+    void cache_full();
+    void written(WriteLock& lock, u64 page_index, u64 physical, u64 length);
     void retire_page(u64 page_index, Page& page);
+    void discard_locked();
     void work();
     void start_threads();
 
     Options options_;
+    /// Whether one hart is all there is, so that nothing waits for a sync.
+    bool alone_ = true;
+    /// Whether regions published at one time must start on a host page of
+    /// their own, because writing to a page would stop harts running code
+    /// from it.
+    bool page_per_batch_ = false;
+    bool batch_open_ = false;
     Features features_;
     unsigned host_registers_ = 0;
     host::ExecutableMemory cache_;
@@ -208,8 +314,12 @@ private:
     Enter enter_ = nullptr;
     Runtime runtime_;
 
+    /// Guards everything from here to the threads, except what is atomic.
+    mutable std::shared_mutex tables_;
     u64 pages_in_ram_ = 0;
-    std::vector<u64> protected_;
+    /// A bit for each page of RAM. Read without the lock.
+    std::unique_ptr<std::atomic<u64>[]> protected_;
+    std::size_t protected_words_ = 0;
     std::unordered_map<Key, Entry, KeyHash> regions_;
     std::unordered_map<u64, Page> pages_;
     /// Keys asked for and not yet compiled, and keys with nothing to compile.
@@ -221,10 +331,19 @@ private:
     std::atomic<u32> retirements_{0};
     u64 published_ = 0;
     u64 discards_ = 0;
+    std::atomic<bool> sync_wanted_{false};
+    /// Pages that are arming, for the next sync.
+    std::vector<u64> arming_;
+    /// The cache is full, and waits for a sync to be discarded.
+    bool discard_wanted_ = false;
+    /// A sync that will discard the cache has begun.
+    bool discarding_ = false;
 
     // The links (see Runtime): where each jumps to, where it jumps until it
     // is resolved, and the region it was resolved to.
     u32 link_count_ = 0;
+    /// Compiled code reads these while harts write them, a word at a time
+    /// (host::atomic_store).
     std::unique_ptr<const void*[]> links_;
     std::unique_ptr<const void*[]> unresolved_;
     struct Free {

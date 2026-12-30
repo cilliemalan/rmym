@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
-#include <vector>
+#include <memory>
+#include <mutex>
 
 #include "core/bits.hpp"
 
@@ -12,6 +14,9 @@ namespace mym::host {
 /// have been: the others are still all zeroes and need not be read to know
 /// it. Getting memory from the host is in memory_<host>.cpp, one
 /// implementation per host; the rest is in memory.cpp.
+///
+/// commit() and committed() may be called from several threads at once, as
+/// the harts of a machine do (IMP-THR-006). clear() may not.
 class Memory {
 public:
     /// What commit() makes usable at a time.
@@ -38,7 +43,7 @@ public:
         }
         const std::size_t last = (offset + length - 1) / chunk_size;
         for (std::size_t chunk = offset / chunk_size; chunk <= last; ++chunk) {
-            if (!committed_[chunk]) [[unlikely]] {
+            if (!committed_[chunk].load(std::memory_order_acquire)) [[unlikely]] {
                 commit_chunk(chunk);
             }
         }
@@ -46,7 +51,9 @@ public:
 
     /// Whether the chunk that holds `offset` has been committed. One that
     /// has not must not be read, and holds zeroes.
-    bool committed(std::size_t offset) const noexcept { return committed_[offset / chunk_size]; }
+    bool committed(std::size_t offset) const noexcept {
+        return committed_[offset / chunk_size].load(std::memory_order_acquire);
+    }
 
     /// Returns the whole block to zeroes and gives its memory back to the host.
     void clear();
@@ -66,7 +73,10 @@ private:
 
     u8* data_ = nullptr;
     std::size_t size_ = 0;
-    std::vector<bool> committed_;
+    std::size_t chunks_ = 0;
+    std::unique_ptr<std::atomic<bool>[]> committed_;
+    /// Held while a chunk is committed, so that two threads do not both.
+    std::mutex commit_mutex_;
 };
 
 } // namespace mym::host

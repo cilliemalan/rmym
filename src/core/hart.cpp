@@ -87,6 +87,13 @@ void Hart::reset(u64 entry, u64 device_tree) noexcept {
     clock = 0;
     unretired = 0;
     stop_at.store(0, std::memory_order_relaxed);
+    // Nothing asked of the hart outlives a reset, except that the frontend
+    // asked the next slice to stop.
+    posted.fetch_and(post::stop, std::memory_order_seq_cst);
+    fence_targets_ = 0;
+    hsm_state.store(hsm::started, std::memory_order_relaxed);
+    start_pc = 0;
+    start_opaque = 0;
 
     privilege = privilege::machine;
     mstatus = 0;
@@ -296,6 +303,23 @@ u64 Hart::next_timer_event(bool enabled_only) const noexcept {
     return next;
 }
 
+void Hart::start_as_asked() noexcept {
+    // What the SBI specification leaves a started hart with: its id and the
+    // caller's value in a0 and a1, S-mode, no translation and interrupts
+    // off. The rest is as the hart was.
+    x[10] = id_;
+    x[11] = start_opaque;
+    pc = start_pc & ~u64{1};
+    mstatus &= ~mstatus::sie;
+    satp = 0;
+    privilege = privilege::supervisor;
+    waiting = false;
+    landing_pad_expected = false;
+    reservation_valid = false;
+    context_changed();
+    hsm_state.store(hsm::started, std::memory_order_seq_cst);
+}
+
 void Hart::skip_to(u64 clock_value) noexcept {
     if (clock_value > clock) {
         unretired += clock_value - clock;
@@ -305,7 +329,7 @@ void Hart::skip_to(u64 clock_value) noexcept {
 
 u64 Hart::pending_interrupts() const noexcept {
     u64 pending = mip & interrupt::ssi;
-    pending |= field_if(msip, interrupt::msi);
+    pending |= field_if(msip.load(std::memory_order_relaxed), interrupt::msi);
     pending |= field_if(timer_pending(mtimecmp), interrupt::mti);
     pending |= field_if(meip.load(std::memory_order_relaxed), interrupt::mei);
     // Sstc: with menvcfg.STCE the supervisor timer interrupt comes from

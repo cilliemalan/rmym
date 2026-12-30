@@ -388,15 +388,18 @@ TEST(Sbi, BaseExtensionSaysWhatThereIs) {
     EXPECT_EQ(returned.error, 0);
     EXPECT_EQ(returned.value, mym::version_number());
 
-    for (const u64 present : {base, timer, reset, console}) {
+    // Among them what several harts need: IPI, remote fence and hart state
+    // management.
+    for (const u64 present :
+         {base, timer, reset, console, u64{0x735049}, u64{0x52464e43}, u64{0x48534d}}) {
         returned = m.call(base, 3, present);
         EXPECT_EQ(returned.error, 0);
         EXPECT_EQ(returned.value, 1u) << std::hex << present;
     }
-    // IPI, remote fence, hart state management, performance monitoring,
-    // firmware features, a legacy call, and nothing at all.
-    for (const u64 absent : {u64{0x735049}, u64{0x52464e43}, u64{0x48534d}, u64{0x504d55},
-                             u64{0x46574654}, u64{1}, u64{0x1234'5678}, base | (u64{1} << 32)}) {
+    // Performance monitoring, firmware features, a legacy call, and nothing
+    // at all.
+    for (const u64 absent :
+         {u64{0x504d55}, u64{0x46574654}, u64{1}, u64{0x1234'5678}, base | (u64{1} << 32)}) {
         returned = m.call(base, 3, absent);
         EXPECT_EQ(returned.error, 0);
         EXPECT_EQ(returned.value, 0u) << std::hex << absent;
@@ -414,9 +417,10 @@ TEST(Sbi, BaseExtensionSaysWhatThereIs) {
 TEST(Sbi, AnswersNotSupportedForEverythingElse) {
     KernelMachine m;
     const std::pair<u64, u64> calls[] = {
-        {0x735049, 0},              // send an IPI
-        {0x52464e43, 0},            // remote fence
-        {0x48534d, 0},              // start a hart
+        {0x735049, 1},   // functions the IPI, remote fence and hart
+        {0x52464e43, 3}, // state extensions lack: the remote fences
+        {0x52464e43, 6}, // are the hypervisor's
+        {0x48534d, 4},
         {0x46574654, 0},            // set a firmware feature
         {0x504d55, 0},              // performance monitoring
         {1, 0},                     // legacy console putchar

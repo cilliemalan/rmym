@@ -24,6 +24,7 @@ add_executable(mymtest
     fdt_test.cpp
     fp_test.cpp
     guest_code.hpp
+    harts_test.cpp
     header_c99_test.c
     interpreter_test.cpp
     jit_test.cpp

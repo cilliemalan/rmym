@@ -236,6 +236,13 @@ def main():
         greeting = check.write("kernel.img", kernel(greeting_kernel_words()))
         check.expect("kernel boot", check.run(["run", "--ram", "1", "--kernel", greeting]), 0,
                      b"K")
+        # INT-CLI-003: --harts sets the hart count. In a kernel boot only
+        # hart 0 enters the kernel (BEH-BOOT-008), so it greets once.
+        check.expect("kernel boot on several harts",
+                     check.run(["run", "--ram", "1", "--harts", "4", "--kernel", greeting]), 0,
+                     b"K")
+        check.expect("no harts", check.run(["run", "--harts", "0", hello]), FAILURE, b"",
+                     b"invalid argument")
         check.expect("kernel boot with an initrd and a command line",
                      check.run(["run", "--kernel", greeting, "--initrd", initrd, "--append",
                                 "quiet"]), 0, b"K")

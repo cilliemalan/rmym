@@ -72,8 +72,10 @@ void Plic::update_lines() noexcept {
         }
         Hart& hart = harts_[context / 2];
         std::atomic<bool>& line = context % 2 == 0 ? hart.meip : hart.seip;
-        if (line.exchange(high, std::memory_order_relaxed) != high) {
-            hart.end_burst();
+        if (line.exchange(high, std::memory_order_seq_cst) != high) {
+            // Whichever thread this is, the hart looks at its lines again at
+            // its next instruction boundary, and wakes if it waits.
+            hart.post(post::interrupt);
         }
     }
 }

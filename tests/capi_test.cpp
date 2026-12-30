@@ -142,8 +142,8 @@ TEST(CApi, CreateRejectsBadConfiguration) {
     EXPECT_EQ(create(config), MYM_ERROR_INVALID_ARGUMENT);
 
     mym_machine_config_init(&config);
-    config.hart_count = 4;
-    EXPECT_EQ(create(config), MYM_ERROR_UNSUPPORTED);
+    config.hart_count = 65;
+    EXPECT_EQ(create(config), MYM_ERROR_INVALID_ARGUMENT);
 
     mym_machine_config_init(&config);
     config.tier_policy = MYM_TIER_JIT_FORCED; // INT-CFG-003: refused where there is no JIT

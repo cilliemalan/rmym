@@ -270,14 +270,14 @@ void Hart::tlb_fill(u64 address, Access access, const Mapping& mapping) {
 /// stores must be noticed; null otherwise. The store has then been noticed:
 /// compiled code made from those bytes is retired. If nothing needs to
 /// notice stores to the page any more, they go straight to it again.
-u8* Hart::guarded_store_target(u64 address, unsigned size) {
+u8* Hart::guarded_store_target(u64 address, unsigned size, RamWrite& held) {
     TlbEntry& entry = data_tlb_[(address >> platform::page_shift) % tlb_entries];
     if (entry.guarded_tag != (address & ~page_offset_mask)) {
         return nullptr;
     }
     u8* const memory = host_address(address + entry.addend);
     const u64 physical = bus_.address_of(memory);
-    note_write(physical, size);
+    note_write(held, physical, size);
     if (!store_logging_ && !(jit_ != nullptr && jit_->is_protected(physical))) {
         entry.write_tag = entry.guarded_tag;
         entry.guarded_tag = no_page;
@@ -339,11 +339,14 @@ bool Hart::load_slow(u64 address, unsigned size, u64& value) {
 }
 
 bool Hart::store_slow(u64 address, unsigned size, u64 value) {
+    // Kept until the store is done, if it is to memory that compiled code
+    // may be made from.
+    RamWrite held;
     if ((address & page_offset_mask) + size > platform::page_size) {
         if (!access_split(address, size, Access::write, value)) {
             return false;
         }
-    } else if (u8* const memory = guarded_store_target(address, size)) {
+    } else if (u8* const memory = guarded_store_target(address, size, held)) {
         // What the fast path would have done, had it been allowed to.
         switch (size) {
         case 1:
@@ -364,7 +367,7 @@ bool Hart::store_slow(u64 address, unsigned size, u64 value) {
         if (!translate_or_fault(address, size, Access::write, mapping)) {
             return false;
         }
-        note_write(mapping.physical, size);
+        note_write(held, mapping.physical, size);
         if (!bus_.write(*this, mapping.physical, size, value)) {
             fault_cause_ = cause::store_access;
             fault_address_ = address;
@@ -391,9 +394,10 @@ bool Hart::access_split(u64 address, unsigned size, Access access, u64& value) {
         !translate_or_fault(address + first_size, size - first_size, access, second)) {
         return false;
     }
+    RamWrite held;
     if (access == Access::write) {
-        note_write(first.physical, first_size);
-        note_write(second.physical, size - first_size);
+        note_write(held, first.physical, first_size);
+        note_write(held, second.physical, size - first_size);
     }
     u64 result = 0;
     for (unsigned index = 0; index < size; ++index) {
@@ -418,8 +422,8 @@ bool Hart::access_split(u64 address, unsigned size, Access access, u64& value) {
 /// Host memory for an access of `size` bytes at `address`, which must not
 /// cross a page: for the atomic instructions and cache-block zeroing, which
 /// work on RAM only. Returns nullptr with the fault set if the access faults
-/// or the memory is not RAM.
-u8* Hart::ram_for(u64 address, unsigned size, Access access, u64& physical) {
+/// or the memory is not RAM. The caller keeps `held` until it has written.
+u8* Hart::ram_for(u64 address, unsigned size, Access access, u64& physical, RamWrite& held) {
     const TlbEntry& entry = data_tlb_[(address >> platform::page_shift) % tlb_entries];
     if ((access == Access::write ? entry.write_tag : entry.read_tag) ==
         (address & ~page_offset_mask)) {
@@ -428,7 +432,7 @@ u8* Hart::ram_for(u64 address, unsigned size, Access access, u64& physical) {
         return memory;
     }
     if (access == Access::write) {
-        if (u8* const memory = guarded_store_target(address, size)) {
+        if (u8* const memory = guarded_store_target(address, size, held)) {
             physical = bus_.address_of(memory);
             return memory;
         }
@@ -444,7 +448,7 @@ u8* Hart::ram_for(u64 address, unsigned size, Access access, u64& physical) {
         return nullptr;
     }
     if (access == Access::write) {
-        note_write(mapping.physical, size);
+        note_write(held, mapping.physical, size);
     }
     tlb_fill(address, access, mapping);
     physical = mapping.physical;
@@ -455,7 +459,8 @@ u8* Hart::ram_for(u64 address, unsigned size, Access access, u64& physical) {
 bool Hart::zero_block(u64 address) {
     const u64 block = address & ~(cache_block_size - 1);
     u64 physical = 0;
-    u8* const memory = ram_for(block, cache_block_size, Access::write, physical);
+    RamWrite held;
+    u8* const memory = ram_for(block, cache_block_size, Access::write, physical, held);
     if (memory == nullptr) {
         return false;
     }

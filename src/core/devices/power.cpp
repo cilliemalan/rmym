@@ -18,10 +18,11 @@ bool Power::read(Hart& /*hart*/, u64 /*offset*/, unsigned /*size*/, u64& value) 
 }
 
 void Power::ask(Hart& hart, PowerRequest request, u32 exit_code) noexcept {
-    if (this->request() != PowerRequest::none) {
+    if (asked_.exchange(true, std::memory_order_seq_cst)) {
         return; // the first request stands
     }
     exit_code_.store(exit_code, std::memory_order_relaxed);
+    hart_.store(hart.id(), std::memory_order_relaxed);
     request_.store(request, std::memory_order_release);
     hart.end_burst();
 }
@@ -43,6 +44,8 @@ bool Power::write(Hart& hart, u64 offset, unsigned /*size*/, u64 value) {
 void Power::reset() {
     request_.store(PowerRequest::none, std::memory_order_release);
     exit_code_.store(0, std::memory_order_relaxed);
+    hart_.store(0, std::memory_order_relaxed);
+    asked_.store(false, std::memory_order_seq_cst);
 }
 
 } // namespace mym

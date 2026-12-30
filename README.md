@@ -2,9 +2,9 @@
 
 **My Machine**: a RISC-V machine emulator in C++.
 
-mym emulates one fixed machine: a 64-bit RISC-V hart with RAM, a timer, an
-interrupt controller, a UART and a power device, at the addresses of the QEMU
-`virt` machine. It boots a stock Linux kernel from the kernel file alone, and
+mym emulates one fixed machine: one or more 64-bit RISC-V harts with RAM, a
+timer, an interrupt controller, a UART and a power device, at the addresses
+of the QEMU `virt` machine. It boots a stock Linux kernel from the kernel file alone, and
 stock OpenSBI if firmware is wanted. It is meant to
 run inside another program, such as a game, which drives it through a C API or
 by running `mym` as a child process. What it must do, and how that is checked,
@@ -16,7 +16,8 @@ is specified in [`docs/spec`](docs/spec); the words it uses are in
 
 Milestones 1 to 3 of five are implemented (see
 [`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)),
-except that the JIT of milestone 3 has a backend for x86-64 hosts only so far:
+except that the JIT of milestone 3 has a backend for x86-64 hosts only so far,
+and so is the first half of milestone 4, several harts:
 
 - An interpreter for RV64GC in M, S and U modes, with Sv39 paging, PMP and
   Sstc, and the bit-manipulation, scalar cryptography, Zfa, Zfhmin, Zcb,
@@ -37,6 +38,12 @@ except that the JIT of milestone 3 has a backend for x86-64 hosts only so far:
   its state, which is tested by comparing state digests between tier policies
   on every guest program and on random ones. On other hosts the interpreter
   runs everything.
+- Several harts, up to 64, each on a host thread of its own for the length of
+  a slice, sharing the compiled code. A kernel boot starts one and leaves the
+  rest for the kernel to start, through the SBI's hart state management, IPI
+  and remote fence extensions. A machine of one hart is deterministic; one of
+  several is not, since its harts interleave as the host runs them
+  ([ADR-0003](docs/adr/0003-harts-run-on-parallel-host-threads.md)).
 
 A stock Linux kernel boots to a shell in under a second, with stock OpenSBI or
 without.
@@ -45,8 +52,8 @@ and floating-point code at about four times
 ([`docs/spec/verification.md`](docs/spec/verification.md#benchmarks) has the
 figures).
 
-Still to come: an AArch64 backend for the JIT; several harts and snapshots
-(milestone 4); and the devices a Linux desktop needs (milestone 5): the
+Still to come: an AArch64 backend for the JIT; snapshots (the rest of
+milestone 4); and the devices a Linux desktop needs (milestone 5): the
 framebuffer, input, block storage, networking, audio and a real-time clock.
 
 ## Building
@@ -105,9 +112,10 @@ build produces.
 This is a **kernel boot**. mym places the kernel where its header asks,
 starts it in S-mode, and answers its SBI calls itself, so there is no firmware
 to build and no address to give. `--initrd` and `--append` hand over an
-initial RAM disk and a command line through the device tree. The kernel must
-be configured for this machine: one hart, the 8250 console, the PLIC and the
-Sstc or SBI timer. [`tests/guest/linux`](tests/guest/linux/README.md) builds
+initial RAM disk and a command line through the device tree. `--harts` gives
+the machine more than one hart. The kernel must be configured for this
+machine: the 8250 console, the PLIC and the Sstc or SBI timer, and SMP if it
+is to use more than one hart. [`tests/guest/linux`](tests/guest/linux/README.md) builds
 such a kernel, with a busybox shell in it, from pinned releases, and is the
 example to start from.
 

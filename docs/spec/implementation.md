@@ -249,11 +249,12 @@ each hart, which the hart reads when the machine next evaluates interrupts.
   check, and the region's memory is reclaimed only after every hart has done so.
 - **IMP-JIT-024** The code cache has a fixed maximum size. When it fills, the
   whole cache is discarded and refilled; individual regions are not evicted.
-- **IMP-JIT-025** No host page is ever writable and executable at the same time,
-  on any host. On macOS the platform JIT memory facility is used. Executable
-  memory is mym's own, behind a host interface (IMP-GEN-002), not the
-  assembler library's: the code cache is one block of a fixed size
-  (IMP-JIT-024), and the library is built without its allocator.
+- **IMP-JIT-025** No mapping of host memory is ever writable and executable
+  at the same time, on any host. On macOS the platform JIT memory facility is
+  used. Executable memory is mym's own, behind a host interface
+  (IMP-GEN-002), not the assembler library's: the code cache is one block of
+  a fixed size (IMP-JIT-024), and the library is built without its
+  allocator.
 - **IMP-JIT-026** A trap raised inside compiled code must present exactly the
   architectural state of the trapping instruction's boundary.
 
@@ -301,11 +302,27 @@ code; and the threads that compile. A hart finds compiled code through its
 jump cache, which compiled code also uses for indirect jumps (IMP-JIT-004),
 and failing that through the table. A jump out of a region to a known address
 goes through a link, a pointer that leads back to the hart until the hart has
-found the target's compiled code and from then on straight to it. Publishing a
-region, resolving a link and discarding the cache are done by the hart's own
-thread between visits to compiled code, which is what makes them atomic with
-respect to it (IMP-JIT-023) while there is one hart; milestone 4 must make
-them so between harts.
+found the target's compiled code and from then on straight to it.
+
+The harts of a machine share one runtime, and so the code each of them has
+had compiled. Its tables are under one lock, which a hart takes to look a
+region up when its jump cache does not have it, to publish, to resolve a link
+and to retire. A link is one word, written whole, so a hart running through
+it sees where it led before or where it leads now. A region that is retired
+is taken out of the table and its links turned back, and its code is left
+where it is, since harts may be in it; they are made to return to the
+machine, and there find it gone (IMP-JIT-023). Two things wait for every hart
+instead, which the machine arranges when a hart next returns to it
+(IMP-THR-007): a page is compiled from only once no hart can still store to
+it unnoticed, and the cache is discarded only once no hart is inside it.
+With one hart neither waits.
+
+So that a region can be published while harts run the code beside it, the
+code cache is mapped twice where the host allows, once to run from and once
+to write through, which is so on Linux; macOS's JIT memory is writable per
+thread. Elsewhere, what is published at one time starts on a host page of its
+own, since writing to a page takes it from whoever is running it
+(IMP-JIT-025).
 
 Under `auto` a region is compiled once execution has arrived at its entry
 point 64 times, which on the Linux boot is the threshold that costs least.
@@ -321,7 +338,8 @@ compiled and what is left of a slice too short for the next block.
   the slow path, which retires the affected entries before the store completes.
 - **IMP-INV-002** Invalidation must not depend on the guest executing `fence.i`.
   Stale code must never execute after the write that changed it becomes visible
-  to the writing hart.
+  to the writing hart. Another hart that is running the code leaves it within
+  a bounded number of instructions, with no fence of its own.
 - **IMP-INV-003** Writes through the debugging interface, image loading and
   snapshot restore invalidate in the same way.
 - **IMP-INV-004** A change of translation context selects a different set of
@@ -335,7 +353,9 @@ from the page; a store elsewhere in the page, to data that shares it with
 code, retires nothing. Retiring a region takes it out of the table, turns the
 links that led to it back to the hart, and makes every hart forget its jump
 cache and leave compiled code; the region's memory is reclaimed when the
-cache is next discarded. A page whose code is retired again and again is one
+cache is next discarded. Whoever stores to such a page holds the runtime's
+lock from the check until the store is done, so that no region is made from
+the page in between, from bytes that are about to change. A page whose code is retired again and again is one
 the guest keeps writing its code in, and under `auto` is left to the
 interpreter. A machine reset discards the whole cache.
 
@@ -357,6 +377,47 @@ interpreter. A machine reset discards the whole cache.
 - **IMP-THR-006** State shared between harts (RAM, device models, the PLIC, the
   code cache tables) must be safe under concurrent access. Per-hart state is
   touched only by that hart's thread during a slice.
+- **IMP-THR-007** What one hart needs of another, it posts to it: a set of
+  requests that the other hart acts on itself, at its next instruction
+  boundary. A hart that must know the other has acted waits for it, and does
+  so only between instructions and outside compiled code, where it is itself
+  ready to act on whatever is posted to it; so two harts never wait for each
+  other. A hart that is not executing, because its part of the slice is done
+  or it sleeps or it waits like this, counts as having acted: it acts before
+  it executes anything more.
+- **IMP-THR-008** Whatever is posted to a hart that has finished its part of
+  a slice is done on the caller's thread when the slice ends, so that between
+  slices a machine's state is all in its harts, memory and devices
+  (BEH-TIME-007, INT-SNAP-001).
+- **IMP-THR-009** A hart that waits follows the clocks of the harts that run
+  (BEH-TIME-005). While one waits, the others return to the machine every
+  few tens of thousands of instructions, which costs nothing when none does.
+
+As built, the harts of a machine of several each have a thread, started at
+the machine's first slice and kept until it is destroyed (INT-C-003); a
+machine of one hart has none, and neither does a step, which runs its hart on
+the caller's thread. The loop that runs a hart is `Machine::run_hart`, the
+same in each case. A slice is given to the threads under one mutex, which
+also guards what the harts wait on one another for, and the caller waits for
+them on it.
+
+The requests that are posted (`post` in `src/core/hart.hpp`) are an end to
+the slice, a look at the hart's interrupt lines, the SBI's IPI and start, and
+three that the poster waits for: a remote fence, giving up direct stores to
+pages that have become protected, and leaving compiled code. Posting is a
+set bit and the hart's stop point moved to the present, which is how
+everything else already reaches a hart (IMP-INT-004); a hart that sleeps is
+also woken. `Machine::bring_together` is the wait.
+
+A hart that executes WFI, and that no timer of its own will wake before the
+slice ends, sleeps on that mutex until something is posted to it
+(IMP-THR-005). One whose timer will wake it sleeps too, until every hart that
+still runs has brought its clock to the deadline: only then can nothing they
+do wake it earlier. When all the harts sleep, the one with the earliest
+deadline goes on. The harts' clocks therefore stay together while any of
+them is idle, which is what a kernel that reads the time on one hart and
+acts on it on another needs; two harts that both run are brought level only
+by the end of the slice ([ADR-0003](../adr/0003-harts-run-on-parallel-host-threads.md)).
 
 ## Machine process
 
@@ -395,8 +456,9 @@ hosts.
 
 Status: milestones 1, 2 and 3 are implemented, except that milestone 3 has no
 AArch64 backend yet: on an AArch64 host the interpreter runs everything
-(IMP-JIT-012). Milestones 4 and 5 are not started.
-Kernel boot, which belongs to no milestone, is implemented for one hart.
+(IMP-JIT-012). Milestone 4 is under way: several harts are implemented, and
+snapshots are not. Milestone 5 is not started.
+Kernel boot, which belongs to no milestone, is implemented.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
    and Zicfilp. RAM, CLINT, UART, power and reset. ELF loading, the C API for
@@ -482,10 +544,11 @@ could see alone:
 - The scheduled run compares the state digests of a kernel boot of Linux
   between tier policies and between hosts (VER-TIER-001, VER-DET-001).
 
+The SBI extensions that several harts need, IPI, remote fence and hart state
+management, came with the harts in milestone 4.
+
 Left for later:
 
-- With milestone 4, the SBI extensions that several harts need: IPI, remote
-  fence and hart state management. Until then they are reported absent.
 - A registered SBI implementation ID.
 
 Not in scope: a kernel or firmware shipped with mym; compressed, ELF or EFI

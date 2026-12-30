@@ -26,9 +26,50 @@ void Hart::forget_compiled() noexcept {
     }
 }
 
-void Hart::note_write(u64 physical, u64 length) {
-    if (jit_ != nullptr) {
-        jit_->before_write(physical, length);
+void Hart::note_write(RamWrite& held, u64 physical, u64 length) {
+    if (jit_ == nullptr) {
+        return;
+    }
+    const u32 before = jit_->retirements();
+    jit_->before_write(held, physical, length);
+    if (group_ != nullptr && jit_->retirements() != before) {
+        // The other harts may be inside what was retired: each leaves
+        // compiled code at its next check and finds it gone (IMP-JIT-023).
+        for (u32 index = 0; index < group_->count; ++index) {
+            if (Hart& other = group_->harts[index]; &other != this) {
+                other.kick();
+            }
+        }
+    }
+}
+
+void Hart::post(u32 bits, const Hart* from) noexcept {
+    if (from != nullptr) {
+        posted_clock_.store(from->clock, std::memory_order_seq_cst);
+    }
+    // The hart stores stop_at and then loads `posted`; this is the mirror of
+    // that, so one of the two always sees the other, and nothing posted is
+    // lost. The same holds of a hart about to block, and `blocked`.
+    posted.fetch_or(bits, std::memory_order_seq_cst);
+    stop_at.store(0, std::memory_order_seq_cst);
+    if (group_ != nullptr && group_->blocked.load(std::memory_order_seq_cst) != 0) {
+        const std::lock_guard lock(group_->mutex);
+        group_->changed.notify_all();
+    }
+}
+
+void Hart::revoke_writes() noexcept {
+    if (jit_ == nullptr) {
+        return;
+    }
+    for (auto& mode : tlb) {
+        for (TlbEntry& entry : mode) {
+            if (entry.write_tag != no_page &&
+                jit_->is_protected(bus_.address_of(host_address(entry.write_tag + entry.addend)))) {
+                entry.guarded_tag = entry.write_tag;
+                entry.write_tag = no_page;
+            }
+        }
     }
 }
 
@@ -73,35 +114,43 @@ const void* Hart::find_compiled(bool trust_cache, i32 link) {
     const void* code = nullptr;
     if (fetch.tag == page && offset <= platform::page_size - 4) {
         const jit::Key key{pc, fetch.addend, jit_context};
-        const jit::Entry* entry = jit_->find(key);
-        if (entry == nullptr) {
+        jit::Entry entry;
+        jit::Jit::Found found = jit_->find(key, entry);
+        if (found != jit::Jit::Found::code) {
             const u8* const host_page = host_address(page + fetch.addend);
             const u64 physical = bus_.address_of(host_page);
-            bool newly_protected = false;
+            jit::Jit::Asked asked = jit::Jit::Asked::nothing;
             if (jit_->forced()) {
-                // INT-CFG-003: compiled before it first runs.
-                entry = jit_->compile_now(key, physical, host_page, newly_protected);
-                if (jit_->retirements() != retirements_seen_) {
-                    // The cache was discarded to make room, and the links
-                    // with it.
-                    forget_compiled();
-                    link = exit_plain;
+                if (found == jit::Jit::Found::nothing) {
+                    // INT-CFG-003: compiled before it first runs.
+                    if (const auto made = jit_->compile_now(key, physical, host_page, asked)) {
+                        entry = *made;
+                        found = jit::Jit::Found::code;
+                    }
+                    if (jit_->retirements() != retirements_seen_) {
+                        // The cache was discarded to make room, and the
+                        // links with it.
+                        forget_compiled();
+                        link = exit_plain;
+                    }
                 }
             } else {
                 u16& heat = heat_[(pc >> 1) % heat_entries];
                 if (++heat >= jit_threshold_) {
                     heat = 0;
-                    newly_protected = jit_->request(key, physical, host_page);
+                    if (found == jit::Jit::Found::nothing) {
+                        asked = jit_->request(key, physical, host_page);
+                    }
                 }
             }
-            if (newly_protected) {
+            if (asked == jit::Jit::Asked::newly_protected) {
                 revoke_write(host_page);
             }
         }
-        if (entry != nullptr) {
-            code = entry->code;
+        if (found == jit::Jit::Found::code) {
+            code = entry.code;
             if (link >= 0) {
-                jit_->link(link, *entry);
+                jit_->link(link, key, entry);
             }
         }
     }
@@ -122,6 +171,13 @@ void Hart::run_tiered() {
     i32 left_by = exit_plain;
     for (;;) {
         if (clock >= stop_at.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (jit.sync_wanted()) [[unlikely]] {
+            // Something waits for every hart: a page to be compiled from,
+            // or a full cache. The machine sees to it, before anything more
+            // runs here.
+            end_burst();
             return;
         }
         if (jit.has_results()) {
@@ -148,6 +204,9 @@ void Hart::run_tiered() {
                 interpret();
                 return;
             }
+            continue;
+        }
+        if (jit.sync_wanted()) [[unlikely]] {
             continue;
         }
         if (forced) {

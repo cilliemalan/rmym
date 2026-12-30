@@ -22,7 +22,7 @@ A machine is created from a configuration that cannot change afterwards.
 
 | Field | Default | Meaning |
 |---|---|---|
-| Hart count | 1 | Number of harts. |
+| Hart count | 1 | Number of harts, 1 to 64. |
 | RAM size | 256 MiB | Whole mebibytes, 1 MiB to 64 GiB. |
 | Instructions per tick | 100 | *R* in BEH-TIME-002. |
 | Tier policy | auto | `auto`, `interpreter-only`, or `jit-forced`. |
@@ -32,9 +32,8 @@ A machine is created from a configuration that cannot change afterwards.
 | Block device | absent | Host file path and read-only flag, or absent. |
 
 Fields are added to the configuration structure in the milestone that
-implements them. So far it has the first five; a hart count other than 1 is
-refused as unsupported, and so is `jit-forced` on a host the JIT has no
-backend for.
+implements them. So far it has the first five; `jit-forced` is refused as
+unsupported on a host the JIT has no backend for.
 
 - **INT-CFG-001** The configuration is a versioned structure: its first field
   states its size, so fields can be added without breaking existing callers.
@@ -104,8 +103,9 @@ and the framebuffer in milestone 5.
 | `mym_machine_request_stop` | End the current slice early. |
 
 - **INT-RUN-001** `mym_machine_run` blocks until the slice ends, and reports the
-  stop reason, the hart concerned where there is one, the guest exit code for
-  power-off, and the ticks actually advanced.
+  stop reason, the hart concerned where there is one (the hart that reached
+  the breakpoint, or that asked for the power-off or the reset), the guest
+  exit code for power-off, and the ticks actually advanced.
 - **INT-RUN-002** `mym_machine_request_stop` may be called from any thread at
   any time, including from a signal handler. If no slice is running it applies
   to the next one.

@@ -31,9 +31,12 @@ The implementation ID it reports, `0x6d796d`, is not in the SBI specification's 
 
 The initrd and the command line are entries of the device tree mym generates, so they can be given in firmware boot as well.
 
+### Several harts
+
+Done with milestone 4. A kernel built for several harts needs the IPI, remote fence and hart state management extensions, and has them. Hart 0 enters the kernel and the others are stopped until it starts them, which is what a kernel expects of firmware that has hart state management. Which harts are started is state of the harts, so the SBI still has none of its own. A call that acts on another hart posts to it, and the hart acts on its own thread ([ADR-0009](0009-harts-ask-one-another-by-posting.md)).
+
 ### Left for later
 
-- **Several harts** (milestone 4). The IPI, remote fence and hart state management extensions are absent until then, and a kernel built for several harts needs them. Those calls act on other harts' threads, and may give the SBI state of its own: which harts are started.
 - **A registered implementation ID.**
 
 ### Not done

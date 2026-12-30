@@ -13,6 +13,13 @@ Both are handed an initrd and a command line, which the script looks for from
 inside the guest (BEH-BOOT-003, BEH-BOOT-006). build_linux.py builds the guest
 files.
 
+Each is booted on one hart and on several (--harts). On several the kernel
+brings the others up, through the firmware's or mym's hart state management
+(BEH-SBI-010), reaches them by IPI and remote fence (BEH-SBI-008,
+BEH-SBI-009, BEH-TIME-007), and then runs the shell's work on all of them at
+once: harts on parallel threads sharing memory, devices and compiled code
+(BEH-ATOM-004, IMP-THR-001, IMP-THR-006, IMP-JIT-023).
+
     boot_test.py <path to mym> <directory build_linux.py wrote to>
 
 The guest's console is mym's standard input and output. On failure the whole
@@ -60,10 +67,11 @@ def equals(expected):
 
 
 def counted(pattern):
-    """A /proc/interrupts line matching the pattern, with a count above zero."""
+    """A /proc/interrupts line whose name, which follows its count for each
+    hart, matches the pattern, with counts that come to more than zero."""
     def check(output):
-        match = re.search(pattern, output, re.MULTILINE)
-        return match is not None and int(match[1]) > 0
+        match = re.search(rf"^\s*\w+:((?:\s+\d+)+)\s+{pattern}", output, re.MULTILINE)
+        return match is not None and sum(map(int, match[1].split())) > 0
     return check
 
 
@@ -90,10 +98,26 @@ SCRIPT = [
     # typing this far has needed both.
     ("r 'cat /sys/devices/system/clocksource/clocksource0/current_clocksource'",
      equals("riscv_clocksource")),
-    ("r 'grep riscv-timer /proc/interrupts'", counted(r"^\s*\d+:\s+(\d+)\s+RISC-V INTC\s+5\s")),
-    ("r 'grep ttyS0 /proc/interrupts'",
-     counted(r"^\s*\d+:\s+(\d+)\s+SiFive PLIC\s+10\s+\S+\s+ttyS0")),
+    ("r 'grep riscv-timer /proc/interrupts'", counted(r"RISC-V INTC\s+5\s")),
+    ("r 'grep ttyS0 /proc/interrupts'", counted(r"SiFive PLIC\s+10\s+\S+\s+ttyS0")),
 ]
+
+
+def on_harts(harts):
+    """What a boot on that many harts adds to the script."""
+    script = [
+        # The kernel found every hart and brought it up.
+        ("r 'grep -c ^processor /proc/cpuinfo'", equals(str(harts))),
+        (f"r 'dmesg | grep -c \"smp: Brought up 1 node, {harts} CPU\"'", equals("1")),
+        # Work for every hart at once, which must come to the same on each.
+        ("r 'for i in 1 2 3 4 5 6; do (seq 1 20000 | sha256sum >/tmp/s$i) & done; wait; "
+         "cat /tmp/s? | sort -u | wc -l; rm /tmp/s?'", equals("1")),
+    ]
+    if harts > 1:
+        # And reached the others to do it.
+        script.append(("r 'grep \"Function call\" /proc/interrupts'",
+                       counted(r"Function call interrupts")))
+    return script
 
 
 # What each boot adds to the script. The firmware boot found OpenSBI. The
@@ -108,8 +132,10 @@ BOOT_SCRIPT = {
         ("r 'dmesg | grep -c \"SBI specification v2.0 detected\"'", equals("1")),
         ("r 'dmesg | grep -c \"SBI implementation ID=0x6d796d \"'", equals("1")),
         ("r 'dmesg | grep -c -E \"SBI (TIME|SRST|DBCN) extension detected\"'", equals("3")),
-        ("r 'dmesg | grep -c -E \"SBI (IPI|RFENCE|FWFT) extension detected\"; true'",
-         equals("0")),
+        # BEH-SBI-008 to 010: what a kernel on several harts needs.
+        ("r 'dmesg | grep -c -E \"SBI (IPI|RFENCE|HSM) extension detected\"'", equals("3")),
+        ("r 'dmesg | grep -c \"providing IPIs using SBI IPI extension\"'", equals("1")),
+        ("r 'dmesg | grep -c -E \"SBI FWFT extension detected\"; true'", equals("0")),
         ("r 'dmesg | grep -c \"bootconsole .sbi0. enabled\"'", equals("1")),
     ],
 }
@@ -190,9 +216,9 @@ def reach_the_shell(console):
     console.expect(re.escape(PROMPT), "the shell prompt")
 
 
-def boot_and_run(console, boot):
+def boot_and_run(console, boot, harts):
     reach_the_shell(console)
-    for line, check in SCRIPT + handed_over(boot) + BOOT_SCRIPT[boot]:
+    for line, check in SCRIPT + on_harts(harts) + handed_over(boot) + BOOT_SCRIPT[boot]:
         console.send(line)
         result = console.expect(RESULT, f"the result of: {line}")
         output, status = result[1].replace("\r", ""), int(result[2])
@@ -214,10 +240,10 @@ def boot_and_run(console, boot):
         raise Failure(f"mym exited with status {status} after poweroff, not 0")
 
 
-def run_boot(arguments, boot):
+def run_boot(arguments, boot, harts):
     """Boots once. Returns the failure, or None, and the console's text."""
     guest = arguments.guest
-    command = [arguments.mym, "run"]
+    command = [arguments.mym, "run", "--harts", str(harts)]
     if boot == "firmware":
         command += [str(guest / "fw_jump.elf"), "--raw", f"{KERNEL_ADDR:#x}={guest / 'Image'}"]
     else:
@@ -233,7 +259,7 @@ def run_boot(arguments, boot):
     console = Console(process, time.monotonic() + arguments.timeout)
     failure = None
     try:
-        boot_and_run(console, boot)
+        boot_and_run(console, boot, harts)
     except Failure as error:
         failure = str(error)
     except BrokenPipeError:
@@ -255,6 +281,8 @@ def main():
                              "initrd.cpio to")
     parser.add_argument("--boot", choices=("firmware", "kernel"), action="append",
                         help="boot only this way (default: both, one after the other)")
+    parser.add_argument("--harts", type=int, action="append",
+                        help="boot on this many harts (default: on 1, and then on 4)")
     parser.add_argument("--timeout", type=float, default=600,
                         help="seconds allowed for each boot (default %(default)s)")
     parser.add_argument("--ram", type=int, help="RAM in MiB, instead of mym's default")
@@ -267,20 +295,22 @@ def main():
 
     failed = []
     for boot in arguments.boot or ("firmware", "kernel"):
-        start = time.monotonic()
-        failure, text = run_boot(arguments, boot)
-        elapsed = time.monotonic() - start
-        if failure or arguments.show_console:
-            print(f"--- guest console, {boot} boot ---")
-            print(text.replace("\r\n", "\n"))
-            print("--- end of guest console ---")
-        if failure:
-            failed.append(boot)
-            print(f"boot_test: {boot}: FAILED after {elapsed:.1f} s: {failure}", flush=True)
-        else:
-            print(f"boot_test: {boot}: passed in {elapsed:.1f} s", flush=True)
+        for harts in arguments.harts or (1, 4):
+            name = f"{boot}, {harts} hart{'s' if harts != 1 else ''}"
+            start = time.monotonic()
+            failure, text = run_boot(arguments, boot, harts)
+            elapsed = time.monotonic() - start
+            if failure or arguments.show_console:
+                print(f"--- guest console, {name} ---")
+                print(text.replace("\r\n", "\n"))
+                print("--- end of guest console ---")
+            if failure:
+                failed.append(name)
+                print(f"boot_test: {name}: FAILED after {elapsed:.1f} s: {failure}", flush=True)
+            else:
+                print(f"boot_test: {name}: passed in {elapsed:.1f} s", flush=True)
     if failed:
-        sys.exit(f"boot_test: FAILED: {', '.join(failed)}")
+        sys.exit(f"boot_test: FAILED: {'; '.join(failed)}")
 
 
 if __name__ == "__main__":

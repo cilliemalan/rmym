@@ -29,10 +29,15 @@ public:
     PowerRequest request() const noexcept { return request_.load(std::memory_order_acquire); }
     /// The exit code of a power-off request.
     u32 exit_code() const noexcept { return exit_code_.load(std::memory_order_relaxed); }
+    /// The hart that made the request.
+    u32 hart() const noexcept { return hart_.load(std::memory_order_relaxed); }
 
 private:
     std::atomic<PowerRequest> request_{PowerRequest::none};
     std::atomic<u32> exit_code_{0};
+    std::atomic<u32> hart_{0};
+    /// Makes one of several harts that ask at once the first.
+    std::atomic<bool> asked_{false};
 };
 
 } // namespace mym

@@ -112,8 +112,8 @@ TEST(Machine, RejectsInvalidConfiguration) {
     config = small_config();
     config.hart_count = 0;
     EXPECT_MYM_ERROR(Machine{config}, ErrorCode::invalid_argument);
-    config.hart_count = 2; // valid, but milestone 4
-    EXPECT_MYM_ERROR(Machine{config}, ErrorCode::unsupported);
+    config.hart_count = 65; // more than the PLIC has contexts for
+    EXPECT_MYM_ERROR(Machine{config}, ErrorCode::invalid_argument);
 
     config = small_config();
     config.instructions_per_tick = 0;

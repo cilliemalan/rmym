@@ -84,7 +84,7 @@ typedef enum mym_tier_policy {
 typedef struct mym_machine_config {
     /* sizeof(mym_machine_config) as the caller was compiled. */
     size_t struct_size;
-    /* Number of harts. Default 1. */
+    /* Number of harts, 1 to 64. Default 1. */
     uint32_t hart_count;
     /* Timer ticks advance once per this many retired instructions. Default 100. */
     uint32_t instructions_per_tick;
@@ -139,11 +139,12 @@ MYM_API mym_status mym_machine_set_entry(mym_machine* machine, uint64_t address)
  *
  * The kernel is a flat RISC-V boot image, the `Image` file a Linux build
  * produces, uncompressed. The machine places it where its header asks, and at
- * reset every hart is at its first instruction in S-mode, with a0 holding the
+ * reset hart 0 is at its first instruction in S-mode, with a0 holding the
  * hart id, a1 the address of the device tree, satp zero and interrupts off.
- * An environment call from S-mode is then answered as the RISC-V SBI
- * specification, version 2.0, describes, with the base, timer, system reset
- * and debug console extensions and no other. A trap that would be taken in
+ * Any other harts are stopped, for the kernel to start. An environment call
+ * from S-mode is then answered as the RISC-V SBI specification, version 2.0,
+ * describes, with the base, timer, system reset, debug console, IPI, remote
+ * fence and hart state management extensions and no other. A trap that would be taken in
  * M-mode, which nothing the kernel does causes, ends the slice with
  * MYM_STOP_FATAL_ERROR.
  *
@@ -221,7 +222,10 @@ typedef enum mym_stop_reason {
 
 typedef struct mym_run_result {
     mym_stop_reason reason;
-    /* The hart concerned, for MYM_STOP_BREAKPOINT. */
+    /*
+     * The hart concerned: the one that reached the breakpoint, or that asked
+     * for the power-off or the reset.
+     */
     uint32_t hart;
     /* The guest's exit code, for MYM_STOP_POWER_OFF. */
     uint32_t exit_code;

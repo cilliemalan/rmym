@@ -1235,19 +1235,20 @@ void Hart::execute_one() {
 /// The RAM an atomic instruction works on, or null with the fault recorded.
 /// Atomics work on RAM only: devices do not support them.
 template <typename T>
-T* Hart::atomic_target(u64 address, Access access, u64& physical) {
+T* Hart::atomic_target(u64 address, Access access, u64& physical, RamWrite& held) {
     if ((address & (sizeof(T) - 1)) != 0) {
         fault_cause_ = access == Access::read ? cause::load_misaligned : cause::store_misaligned;
         fault_address_ = address;
         return nullptr;
     }
-    return reinterpret_cast<T*>(ram_for(address, sizeof(T), access, physical));
+    return reinterpret_cast<T*>(ram_for(address, sizeof(T), access, physical, held));
 }
 
 template <typename T>
 bool Hart::load_reserved(u32 rd, u64 address) {
     u64 physical = 0;
-    const T* const memory = atomic_target<T>(address, Access::read, physical);
+    RamWrite held;
+    const T* const memory = atomic_target<T>(address, Access::read, physical, held);
     if (memory == nullptr) {
         return false;
     }
@@ -1265,7 +1266,8 @@ bool Hart::load_reserved(u32 rd, u64 address) {
 template <typename T>
 bool Hart::store_conditional(u32 rd, u64 address, u64 source) {
     u64 physical = 0;
-    T* const memory = atomic_target<T>(address, Access::write, physical);
+    RamWrite held;
+    T* const memory = atomic_target<T>(address, Access::write, physical, held);
     if (memory == nullptr) {
         return false;
     }
@@ -1289,7 +1291,8 @@ bool Hart::store_conditional(u32 rd, u64 address, u64 source) {
 template <typename T, typename Update>
 bool Hart::atomic_update(u32 rd, u64 address, u64 source, Update update) {
     u64 physical = 0;
-    T* const memory = atomic_target<T>(address, Access::write, physical);
+    RamWrite held;
+    T* const memory = atomic_target<T>(address, Access::write, physical, held);
     if (memory == nullptr) {
         return false;
     }
