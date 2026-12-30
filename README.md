@@ -123,6 +123,7 @@ client.
 | Upstream ISA suite, differential tests against Spike, test kernel | see below |
 | riscv-arch-test | see [`tests/guest/act`](tests/guest/act/README.md) |
 | Linux boot | see [`tests/guest/linux`](tests/guest/linux/README.md) |
+| Benchmarks | `cmake --build --preset release --target mym-benchmarks`, with the guest tests configured |
 | Requirements no test cites | `python3 scripts/requirement_coverage.py` |
 
 The guest tests build the upstream riscv-tests suite, mym's own guest

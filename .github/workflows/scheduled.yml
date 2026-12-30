@@ -1,7 +1,8 @@
 name: Scheduled
 
-# What is too slow to build on every change (VER-CI-004): the Linux boot test.
-# It also runs when started by hand.
+# What is too slow to build on every change, or does not gate one
+# (VER-CI-004): the Linux boot test and the benchmarks. It also runs when
+# started by hand.
 
 on:
   schedule:
@@ -42,9 +43,28 @@ jobs:
           path: linux-out
           retention-days: 7
 
+  benchmark-guests:
+    name: Benchmark programs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the guest toolchain
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y lld-22
+      - name: Build the benchmark programs
+        run: python3 tests/guest/bench/build_benchmarks.py --cc clang-22 --out bench-out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-guests
+          path: bench-out
+          retention-days: 7
+
   linux-boot:
-    name: Linux boot, ${{ matrix.name }}
-    needs: linux-guest
+    name: Linux boot and benchmarks, ${{ matrix.name }}
+    needs: [linux-guest, benchmark-guests]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -73,7 +93,7 @@ jobs:
       - name: Configure
         run: cmake --preset release
       - name: Build
-        run: cmake --build --preset release --target mym
+        run: cmake --build --preset release --target mym mymharness
       - uses: actions/download-artifact@v8
         with:
           name: linux-guest
@@ -82,3 +102,26 @@ jobs:
         run: >
           $PYTHON tests/guest/linux/boot_test.py
           ./build/release/bin/mym linux-out/fw_jump.elf linux-out/Image
+      - uses: actions/download-artifact@v8
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-guests
+          path: bench-out
+      # Results are kept as an artifact and shown in the job's summary
+      # (VER-PERF-002). Runners differ in speed from one run to the next, so
+      # the numbers are only roughly comparable over time.
+      - name: Benchmarks
+        if: ${{ !cancelled() }}
+        run: >
+          $PYTHON tests/guest/bench/run_benchmarks.py
+          --harness ./build/release/bin/mymharness
+          --programs bench-out
+          --linux linux-out/fw_jump.elf linux-out/Image
+          --json benchmarks.json
+          --markdown "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmarks-${{ matrix.name }}
+          path: benchmarks.json
+          retention-days: 90

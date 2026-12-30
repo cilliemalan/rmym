@@ -3,8 +3,10 @@
 # docs/spec/verification.md). Opt-in with -DMYM_GUEST_TESTS=ON, because it
 # needs a RISC-V cross compiler and, to write reference logs, Spike.
 #
-#   mym-guests        builds the guest programs into <build>/guests
+#   mym-guests        builds the guest programs into <build>/guests, and the
+#                     benchmark programs into <build>/guests/bench
 #   mym-guest-tests   runs them and compares each with its reference log
+#   mym-benchmarks    runs the benchmark programs (VER-PERF-001)
 #
 # Reference logs are written to MYM_GUEST_LOGS by Spike when MYM_SPIKE is set.
 # Without Spike they must already be there: that is how hosts that cannot
@@ -38,6 +40,9 @@ if(MYM_GUESTS STREQUAL "${PROJECT_BINARY_DIR}/guests")
                 --riscv-tests "${riscv_tests_SOURCE_DIR}"
                 --out "${MYM_GUESTS}"
                 --cc "${MYM_GUEST_CC}"
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/bench/build_benchmarks.py"
+                --out "${MYM_GUESTS}/bench"
+                --cc "${MYM_GUEST_CC}"
         COMMENT "Building guest test programs"
         VERBATIM)
 else()
@@ -57,5 +62,16 @@ add_custom_target(mym-guest-tests
             ${spike_argument}
     DEPENDS mymharness mym-guests
     COMMENT "Running guest test programs"
+    USES_TERMINAL
+    VERBATIM)
+
+# Meaningful in a release build only. The Linux boot is added by running the
+# script by hand with --linux.
+add_custom_target(mym-benchmarks
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/bench/run_benchmarks.py"
+            --harness "$<TARGET_FILE:mymharness>"
+            --programs "${MYM_GUESTS}/bench"
+    DEPENDS mymharness mym-guests
+    COMMENT "Running the benchmarks"
     USES_TERMINAL
     VERBATIM)

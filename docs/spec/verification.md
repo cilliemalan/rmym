@@ -189,9 +189,13 @@ Benchmarks are a sixth activity, tracked but not a gate.
 
 - **VER-PERF-001** A fixed set of guest programs reports guest instructions per
   host second for each tier: an integer workload, a floating-point workload, a
-  memory-heavy workload, and the Linux boot.
+  memory-heavy workload, and the Linux boot. The three workloads are mym's own,
+  in `tests/guest/bench`, and each checks its own result, so that a benchmark
+  of a machine that computes wrongly fails. `mymharness bench` counts the
+  instructions and times the host; the guest sees no host time.
 - **VER-PERF-002** Benchmarks run on demand and in a scheduled job, and results
-  are recorded over time. They do not gate changes.
+  are recorded over time: the scheduled job shows them in its summary and keeps
+  them as an artifact, for each host. They do not gate changes.
 - **VER-PERF-003** There is no absolute performance target yet. The first
   results after milestone 3 become the baseline, and this document is revised to
   set targets against it.

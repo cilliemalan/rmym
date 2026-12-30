@@ -189,6 +189,14 @@ jobs:
         run: >
           $PYTHON tests/guest/act/run_arch_tests.py arch-tests
           --mym ./build/${{ matrix.preset }}/bin/mym
+      # Not for their speed, which does not gate changes (VER-PERF-002), but
+      # because each checks its own result.
+      - name: Benchmark programs run
+        if: matrix.preset == 'release'
+        run: >
+          $PYTHON tests/guest/bench/run_benchmarks.py --repeat 1
+          --harness ./build/${{ matrix.preset }}/bin/mymharness
+          --programs guest-artifact/guests/bench
       - name: Requirement coverage
         if: matrix.name == 'Linux GCC'
         run: >

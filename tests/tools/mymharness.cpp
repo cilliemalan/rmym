@@ -1,6 +1,6 @@
 // mymharness: runs guest test programs on a mym machine, for the upstream ISA
-// suites (pillar 2) and the differential tests against Spike (pillar 3). See
-// docs/spec/verification.md.
+// suites (pillar 2), the differential tests against Spike (pillar 3) and the
+// benchmarks. See docs/spec/verification.md.
 //
 //   mymharness run <elf> [--max-instructions <n>]
 //       Runs a riscv-tests style program until it writes its result to the
@@ -23,6 +23,15 @@
 //       is, are taken from Spike rather than compared (VER-DIFF-003), unless
 //       --strict-fp is given.
 //
+//   mymharness bench <elf> [--raw <address>=<file>]... [--ticks <n>]
+//       Runs a guest and reports how many instructions it retired and how
+//       long the host took over them (VER-PERF-001), as
+//       `retired=<count> seconds=<host seconds>`. The guest runs until it
+//       powers off, which it must do with exit code 0, or, with --ticks, for
+//       that much guest time. Only the time spent inside the machine is
+//       counted, and it is the harness that reads the host's clock: nothing
+//       the guest can see depends on it.
+//
 // It links the core directly, as tests may.
 #include "core/error.hpp"
 #include "core/fp.hpp"
@@ -30,6 +39,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +51,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -555,10 +566,72 @@ int diff(const std::string& elf_path, const std::string& log_path,
     return exit_pass;
 }
 
+// --- bench --------------------------------------------------------------------
+
+int bench(const std::string& elf_path, const std::vector<std::pair<u64, std::string>>& raw_images,
+          std::optional<u64> ticks) {
+    const auto elf = read_file(elf_path);
+    if (!elf) {
+        std::fprintf(stderr, "cannot read %s\n", elf_path.c_str());
+        return exit_usage;
+    }
+    mym::Machine machine;
+    machine.load_elf(*elf);
+    for (const auto& [address, path] : raw_images) {
+        const auto bytes = read_file(path);
+        if (!bytes) {
+            std::fprintf(stderr, "cannot read %s\n", path.c_str());
+            return exit_usage;
+        }
+        machine.load_raw(address, *bytes);
+    }
+
+    // Long slices, so that what is measured is the machine and not the loop
+    // around it.
+    constexpr u64 slice_ticks = 1'000'000;
+    std::array<u8, 4096> console{};
+    std::chrono::steady_clock::duration elapsed{};
+    u64 remaining = ticks.value_or(~u64{0});
+    bool powered_off = false;
+    while (remaining != 0 && !powered_off) {
+        const u64 slice = std::min(slice_ticks, remaining);
+        const auto before = std::chrono::steady_clock::now();
+        const mym::RunResult result = machine.run(slice);
+        elapsed += std::chrono::steady_clock::now() - before;
+        // What the guest prints is not wanted, and must not pile up.
+        while (machine.uart_read(console.data(), console.size()) != 0) {
+        }
+        switch (result.reason) {
+        case mym::StopReason::budget_exhausted:
+            remaining -= slice;
+            break;
+        case mym::StopReason::power_off:
+            if (result.exit_code != 0) {
+                std::fprintf(stderr, "%s: exit code %u\n", elf_path.c_str(), result.exit_code);
+                return exit_fail;
+            }
+            powered_off = true;
+            break;
+        default:
+            std::fprintf(stderr, "%s: unexpected stop reason %u\n", elf_path.c_str(),
+                         static_cast<unsigned>(result.reason));
+            return exit_fail;
+        }
+    }
+    if (!ticks && !powered_off) {
+        std::fprintf(stderr, "%s: did not power off\n", elf_path.c_str());
+        return exit_fail;
+    }
+    std::printf("retired=%" PRIu64 " seconds=%.6f\n", machine.hart(0).retired(),
+                std::chrono::duration<double>(elapsed).count());
+    return exit_pass;
+}
+
 int usage() {
     std::fputs("usage: mymharness run <elf> [--max-instructions <n>]\n"
                "       mymharness diff <elf> <spike-commit-log> [--strict-fp]"
-               " [--ignore-csr <number>]...\n",
+               " [--ignore-csr <number>]...\n"
+               "       mymharness bench <elf> [--raw <address>=<file>]... [--ticks <n>]\n",
                stderr);
     return exit_usage;
 }
@@ -591,6 +664,27 @@ int main(int argc, char** argv) {
                 }
             }
             return diff(arguments[1], arguments[2], ignored_csrs, strict_fp);
+        }
+        if (arguments.size() >= 2 && arguments[0] == "bench") {
+            std::vector<std::pair<u64, std::string>> raw_images;
+            std::optional<u64> ticks;
+            for (std::size_t index = 2; index < arguments.size(); ++index) {
+                const bool has_value = index + 1 < arguments.size();
+                if (arguments[index] == "--raw" && has_value) {
+                    const std::string& image = arguments[++index];
+                    const std::size_t equals = image.find('=');
+                    if (equals == std::string::npos) {
+                        return usage();
+                    }
+                    raw_images.emplace_back(std::strtoull(image.c_str(), nullptr, 0),
+                                            image.substr(equals + 1));
+                } else if (arguments[index] == "--ticks" && has_value) {
+                    ticks = std::strtoull(arguments[++index].c_str(), nullptr, 0);
+                } else {
+                    return usage();
+                }
+            }
+            return bench(arguments[1], raw_images, ticks);
         }
         return usage();
     } catch (const std::exception& error) {
