@@ -30,7 +30,9 @@ Milestones 1 and 2 of four are implemented (see
 Stock OpenSBI and a stock Linux kernel boot to a shell in under a second.
 
 Still to come: the JIT, several harts, snapshots, and the framebuffer, input
-and block devices.
+and block devices. What the JIT is to be built on and measured against is in
+place: one decoder for both tiers, benchmarks, and the comparison of machine
+states by digest between tier policies, hosts and runs.
 
 ## Building
 
@@ -121,7 +123,7 @@ client.
 | Unit tests | `./build/debug/bin/mymtest` |
 | Command line | `python3 tests/cli_test.py build/debug/bin/mym` |
 | Machine process | `python3 tests/serve_test.py build/debug/bin/mym` |
-| Upstream ISA suite, differential tests against Spike, test kernel | see below |
+| Upstream ISA suite, differential tests against Spike, state digests, test kernel | see below |
 | riscv-arch-test | see [`tests/guest/act`](tests/guest/act/README.md) |
 | Linux boot | see [`tests/guest/linux`](tests/guest/linux/README.md) |
 | Fuzzing | `cmake --preset fuzz && cmake --build --preset fuzz`, then see [`tests/fuzz`](tests/fuzz/CMakeLists.txt) |
@@ -130,7 +132,10 @@ client.
 
 The guest tests build the upstream riscv-tests suite, mym's own guest
 programs and its test kernel, run each on mym, and compare every retired
-instruction with a log written by Spike. They need Clang and LLD 22 or later for RISC-V, and a Spike
+instruction with a log written by Spike. Each is also run in slices of awkward
+lengths, and a digest of the machine's state at every slice boundary compared
+between the tier policies the build has and with the digests that CI's Linux
+job wrote, which is how hosts are compared. They need Clang and LLD 22 or later for RISC-V, and a Spike
 built from the commit in `tests/guest/spike.pin`:
 
 ```sh

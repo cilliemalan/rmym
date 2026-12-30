@@ -2,8 +2,9 @@
 
 RISC-V machine emulator in C++20. Milestones 1 and 2 of 4 are implemented: an
 RV64GC interpreter with M, S and U modes, Sv39 and PMP, its first devices, the
-C API, `mym run` and `mym serve`. It boots Linux. See `README.md` for the
-layout and build presets.
+C API, `mym run` and `mym serve`. It boots Linux. What precedes milestone 3,
+the JIT, is done too: `docs/spec/implementation.md` lists it. See `README.md`
+for the layout and build presets.
 
 `docs/spec` is the specification: behaviour, interface, implementation and
 verification, with a stable identifier on every requirement. `GLOSSARY.md`
@@ -21,14 +22,23 @@ python3 tests/serve_test.py build/debug/bin/mym         # machine-process tests
 python3 scripts/requirement_coverage.py                 # requirements no test cites
 git ls-files '*.cpp' '*.hpp' '*.h' '*.c' | xargs clang-format -i
 git ls-files '*.cpp' | xargs clang-tidy -p build/debug
+cmake --preset fuzz && cmake --build --preset fuzz       # Clang, sanitizers, fuzzing targets
 ```
+
+CI builds with GCC, Clang and MSVC, with warnings as errors, and checks
+formatting. GCC accepts some things Clang refuses (a local that shadows a name
+in a namespace, for one), so build with Clang as well before pushing: the
+`fuzz` preset does, and runs `mymtest` under the sanitizers.
 
 Run `mymtest` directly. ctest is deliberately not used.
 
 The guest tests (upstream riscv-tests, the test kernel, and every instruction
 compared with Spike) need a RISC-V Clang and a pinned Spike; `README.md` says
 how to run them. Run them after any change to the interpreter, CSRs, traps,
-address translation or the trace. The Linux boot test is in
+address translation or the trace. Without Spike, `run_guest_tests.py --no-diff`
+still runs every program. After a change to the decoder or the interpreter's
+loop, also run the benchmarks (`tests/guest/bench/run_benchmarks.py`, on a
+release build): the loop is measured, and must not get slower. The Linux boot test is in
 `tests/guest/linux`; run it after a change to the privileged architecture or a
 device.
 
@@ -53,7 +63,17 @@ device.
 - Windows and macOS are supported targets. Keep platform-specific code isolated:
   in `src/core/host`, one implementation per host.
 - A test cites the requirement it checks, by identifier, in its name or a
-  comment beside it.
+  comment beside it. `scripts/requirement_coverage.py --check` must pass: a
+  new requirement needs a test, or a row in the traceability table of
+  `docs/spec/verification.md` that says why it has none yet.
+- A word is classified as an instruction only by the decoder. A new
+  instruction is a row of the table in `src/core/decode.hpp` and a case in the
+  interpreter; nothing else looks at opcode bits to tell what an instruction
+  is.
+- The loop in `Hart::run` makes no call except to its slow paths. An
+  instruction that needs a call, or enough work to crowd the loop's registers,
+  goes in `Hart::execute_slow`. Nothing the loop holds in a local may be
+  needed after a call: it reads `pc` and `clock` back from the hart.
 - Guest time comes only from retired instructions. Never read the host clock or
   any other host state that varies between runs on the guest's behalf.
 - Every guest-chosen address is checked against the memory map (`Bus`) before
