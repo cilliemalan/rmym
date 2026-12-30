@@ -1,13 +1,13 @@
 // The virtio-mmio slots and the disks in them, driven as a guest's driver
 // drives them: through the registers, with a queue in guest RAM.
 
+#include "common/sha256.hpp"
 #include "core/devices/disk.hpp"
 #include "core/devices/virtio.hpp"
 #include "core/error.hpp"
 #include "core/fdt.hpp"
 #include "core/machine.hpp"
 #include "core/platform.hpp"
-#include "common/sha256.hpp"
 #include "core/snapshot.hpp"
 #include "device_tree.hpp"
 #include "guest_code.hpp"

@@ -7,10 +7,10 @@
 #include <string>
 #include <vector>
 
+#include "common/sha256.hpp"
 #include "core/devices/virtio.hpp"
 #include "core/digest.hpp"
 #include "core/host/file.hpp"
-#include "common/sha256.hpp"
 
 namespace mym {
 
