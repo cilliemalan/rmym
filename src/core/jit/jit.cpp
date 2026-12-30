@@ -217,7 +217,11 @@ void Jit::publish() {
         results_ready_.store(false, std::memory_order_relaxed);
     }
     for (Result& result : results) {
-        waiting_.erase(result.key);
+        // A result from before the cache was discarded says nothing about
+        // what has been asked for since.
+        if (result.generation == generation_) {
+            waiting_.erase(result.key);
+        }
         place(result);
     }
 }
@@ -243,6 +247,11 @@ const Entry* Jit::place(Result& result) {
             hopeless_.insert(result.key);
         }
         return nullptr;
+    }
+    if (const auto existing = regions_.find(result.key); existing != regions_.end()) {
+        // Never two regions for one key: links to the first would outlive
+        // its retirement.
+        return &existing->second;
     }
     const std::vector<u8>& code = result.code.code;
     if (code.size() > cache_.size() - used_) {
@@ -326,10 +335,14 @@ void Jit::retire_page(u64 page_index, Page& page) {
     }
     page.regions.clear();
     page.coverage.fill(0);
-    ++page.version;
-    ++page.retired;
+    ++page.version; // whatever is being compiled from it is no longer wanted
     protected_[page_index / 64] &= ~(u64{1} << (page_index % 64));
-    retirements_.fetch_add(1, std::memory_order_relaxed);
+    if (!retired.empty()) {
+        // Only if code was really lost: a write that merely beat a
+        // compilation to the page costs the harts nothing.
+        ++page.retired;
+        retirements_.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void Jit::discard_all() {
