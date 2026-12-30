@@ -29,6 +29,8 @@ them. Run them after any change to the interpreter, CSRs or traps.
 
 ## Rules
 
+- Always work on `main`: commit directly to it. Do not create feature branches or
+  pull requests.
 - `mym` uses only `include/mym/mym.h`. Never link it to `mymcore`.
 - `mymtest` compiles `src/capi/capi.cpp` in and links `mymcore`. Never link it to
   `libmym` as well: that puts two copies of the core in one process. New C API
