@@ -25,6 +25,11 @@ Benchmarks are a sixth activity, tracked but not a gate.
   pillar is a gap, and a script that lists such gaps is part of milestone 1.
 - **VER-TRACE-003** A requirement that cannot be tested automatically is marked
   "review" here, with the reason.
+- **VER-TRACE-004** A requirement that a later milestone implements is marked
+  "from milestone N" here, and is not a gap until that milestone is
+  implemented. A row that names requirements one by one overrides the row for
+  their group. CI fails on a gap, on a requirement that is in no row, and on a
+  test that cites a requirement that does not exist.
 
 | Requirements | Pillars | Notes |
 |---|---|---|
@@ -33,7 +38,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | BEH-FP-001 to 004 | 1, 2, 3, 4 | |
 | BEH-FP-005 | none | Best effort; must never be asserted (VER-FP-001). |
 | BEH-ATOM | 1, 2, 5 | Concurrency by the multi-hart stress test. |
-| BEH-DET-001 | 4 | |
+| BEH-DET-001 | 4 from milestone 3 | There is one tier until then; the comparison of digests is in place. |
 | BEH-DET-002, 003 | 1, 5 | Repeat-run and cross-host comparison (VER-DET-001). |
 | BEH-DET-004 | review | Interleaving cannot be asserted; per-hart behaviour is covered by 3 and 4. |
 | BEH-TIME, BEH-RUN | 1, 4 | |
@@ -41,15 +46,26 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | BEH-MEM, BEH-DEV | 1, 5 | |
 | BEH-SEC | 4, review | Fuzzing plus review of every guest-controlled host access. |
 | INT-GEN, INT-CFG, INT-OP, INT-RUN, INT-DEV | 1 | |
-| INT-DBG, INT-SNAP | 1, 4 | Snapshot round trips compared by state. |
+| INT-DBG | 1, 4 | |
+| INT-SNAP | 1, 4 from milestone 4 | Snapshot round trips compared by state digest. |
 | INT-C | 1 | Includes the existing C99 header test. |
 | INT-PROTO, INT-CLI | 1, 5 | Protocol tests drive a real `mym serve` child. |
 | IMP-GEN, IMP-PROC | review | Build rules and CI enforce the linking rules. |
 | IMP-SEAM, IMP-INT, IMP-MEM | 1, 3, 4 | |
 | IMP-TRACE | 1, 3 | The differential tests consume the trace. |
-| IMP-JIT, IMP-INV | 4, 5 | |
-| IMP-THR | 1, 5 | Run under a thread sanitizer build. |
-| IMP-SNAP | 1 | |
+| IMP-JIT, IMP-INV | 4, 5 from milestone 3 | |
+| IMP-THR | 1, 5 from milestone 4 | Run under a thread sanitizer build. |
+| IMP-SNAP | 1 from milestone 4 | |
+| BEH-ATOM-004 | 5 from milestone 4 | A memory model only shows between harts. |
+| BEH-TIME-007 | 1, 5 from milestone 4 | Needs a second hart. |
+| BEH-DEV-040 to 060 | 1, 5 from milestone 4 | The framebuffer, input and block devices. |
+| INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 4 | The framebuffer. |
+| INT-CFG-004 | 4 from milestone 3 | The digests of every tier policy are compared. |
+| INT-C-003 | 1 from milestone 3 | The library creates no threads until then. |
+| IMP-SEAM-002 | 4 from milestone 3 | |
+| IMP-JIT-012 | 1 | A build with no backend is what is tested until there is one. |
+| INT-GEN-003, INT-DBG-006, INT-C-002 | review | Each says what mym does not promise or contain, or what a caller must not do. |
+| IMP-INT-002, IMP-INT-003 | review | An ordering of the work and a permission. |
 
 ## Pillar 1: unit tests
 

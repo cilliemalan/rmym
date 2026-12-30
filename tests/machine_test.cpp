@@ -209,6 +209,46 @@ TEST(Machine, TimerInterruptArrivesAtAFixedInstructionCount) {
     EXPECT_EQ(hart.pc, ram_base + 0x100);
 }
 
+// IMP-INT-004: the interpreter's loop only compares the clock with a stop
+// point, so whatever can make an interrupt deliverable has to end the burst
+// there and then. Inside one long slice, the instruction that enables a
+// pending interrupt is the last before the trap, and the one that writes
+// mtimecmp at a device is too.
+TEST(Machine, AnInterruptMadeDeliverableMidSliceIsTakenAtTheNextInstruction) {
+    Machine machine(config_with_tick(10));
+    load_program(machine, {
+                              auipc(t2, 0),
+                              addi(t2, t2, 0x100),
+                              csrw(mym::csr::mtvec, t2),
+                              li(t2, 0x80),
+                              csrw(mym::csr::mie, t2), // MTIE; mtimecmp is 0, so it is pending
+                              csrrsi(zero, mym::csr::mstatus, 8), // MIE: deliverable from here
+                              li(a0, 1),                          // must not run before the trap
+                              li(a0, 2),
+                              lui(t0, clint_upper + 4),
+                              sd(zero, t0, 0), // mtimecmp = 0 again: pending from here
+                              li(a0, 3),       // must not run before the second trap
+                              spin(),
+                          });
+    // The handler notes what a0 was, puts the timer out of reach, and returns.
+    load_program(machine,
+                 {
+                     slli(a3, a3, 8),
+                     add(a3, a3, a0),
+                     addi(a2, a2, 1),
+                     lui(t0, clint_upper + 4),
+                     li(t1, -1),
+                     sd(t1, t0, 0),
+                     rv::mret,
+                 },
+                 ram_base + 0x100);
+    EXPECT_EQ(machine.run(100).reason, StopReason::budget_exhausted);
+    const mym::Hart& hart = machine.hart(0);
+    EXPECT_EQ(hart.x[a2], 2u) << "two interrupts";
+    EXPECT_EQ(hart.x[a3], 0x0002u) << "a0 was 0 at the first and 2 at the second";
+    EXPECT_EQ(hart.x[a0], 3u);
+}
+
 // BEH-DET-002, BEH-DET-003, BEH-TIME-001: the same program reaches the same
 // state whatever the slice lengths, and on every run: nothing of the host's
 // leaks into guest time.

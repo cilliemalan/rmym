@@ -2,24 +2,31 @@
 """Lists the requirements that no test cites (VER-TRACE-002).
 
 Requirements are the identifiers defined in docs/spec. The traceability table
-in docs/spec/verification.md assigns each group of them to verification
-pillars; a requirement is a gap if it is assigned to a pillar that exists but
-no test of an assigned pillar cites it (VER-TRACE-001).
+in docs/spec/verification.md assigns them to verification pillars; a
+requirement is a gap if no test of a pillar it is assigned to cites it
+(VER-TRACE-001). A row of the table may instead mark requirements for review,
+or say that they are due "from milestone N": those are not gaps until
+docs/spec/implementation.md says that milestone is implemented
+(VER-TRACE-004). A later row overrides an earlier one.
 
     requirement_coverage.py            list the gaps
-    requirement_coverage.py --all      also list what covers each requirement
-    requirement_coverage.py --check    exit with status 1 if there are gaps
-                                       among the groups given with --group
+    requirement_coverage.py --all      also list what covers each requirement,
+                                       and what is not due yet
+    requirement_coverage.py --check    exit with status 1 if there is a gap, a
+                                       requirement in no row, or a citation
+                                       of a requirement that does not exist
 
 Pillars are told apart by where a test lives:
     1  tests/*.cpp, tests/*.c          unit tests in mymtest
     2  tests/guest/                    upstream ISA suites
     3  tests/guest/, tests/tools/      differential tests
+    4  tests/fuzz/,                    fuzzing, and the comparison of state
+       tests/guest/run_guest_tests.py, digests between tier policies
+       tests/tools/mymharness.cpp
     5  tests/cli_test.py,              system tests: the command line, the
        tests/serve_test.py,            machine process, the test kernel and
        tests/guest/kernel/,            the Linux boot
        tests/guest/linux/
-Pillar 4 (tier equivalence and fuzzing) has no tests until there is a JIT.
 """
 
 import argparse
@@ -45,6 +52,10 @@ def pillars_of(path):
     if relative in ("tests/cli_test.py", "tests/serve_test.py") or \
             relative.startswith(("tests/guest/kernel/", "tests/guest/linux/")):
         return {5}
+    if relative in ("tests/guest/run_guest_tests.py", "tests/tools/mymharness.cpp"):
+        return {2, 3, 4}
+    if relative.startswith("tests/fuzz/"):
+        return {4}
     if relative.startswith("tests/guest/") or relative.startswith("tests/tools/"):
         return {2, 3}
     if relative.startswith("tests/") and path.suffix in (".cpp", ".c", ".hpp"):
@@ -94,7 +105,9 @@ def expand(cell, defined):
 
 
 def assignments(defined):
-    """Returns {requirement: set of pillars, or None for review-only}."""
+    """Returns {requirement: (set of pillars, milestone it is due from)}. The
+    set is empty for review-only and best-effort requirements; the milestone
+    is 0 where the table names none."""
     text = (SPEC / "verification.md").read_text()
     table = text[text.index("| Requirements | Pillars |"):]
     assigned = {}
@@ -102,33 +115,45 @@ def assignments(defined):
         if not line.startswith("|"):
             break
         cells = [cell.strip() for cell in line.strip("|").split("|")]
-        pillars = {int(number) for number in re.findall(r"\b[1-5]\b", cells[1])}
+        due = re.search(r"from milestone (\d)", cells[1])
+        pillars_text = cells[1][:due.start()] if due else cells[1]
+        pillars = {int(number) for number in re.findall(r"\b[1-5]\b", pillars_text)}
         for name in expand(cells[0], defined):
-            assigned[name] = pillars
+            assigned[name] = (pillars, int(due[1]) if due else 0)
     return assigned
+
+
+def implemented_milestone():
+    """The latest milestone docs/spec/implementation.md says is implemented."""
+    text = (SPEC / "implementation.md").read_text()
+    status = re.search(r"^Status: milestones? ([\d, and]+) (?:is|are) implemented", text,
+                       re.MULTILINE)
+    if not status:
+        sys.exit("implementation.md does not say which milestones are implemented")
+    return max(int(number) for number in re.findall(r"\d", status[1]))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--all", action="store_true", help="also list what is covered")
-    parser.add_argument("--check", action="store_true", help="fail if a checked group has gaps")
-    parser.add_argument("--group", action="append", default=[],
-                        help="a group to check, such as BEH-FP; may be repeated")
+    parser.add_argument("--all", action="store_true",
+                        help="also list what is covered and what is not due yet")
+    parser.add_argument("--check", action="store_true", help="fail if anything is amiss")
     args = parser.parse_args()
 
     defined = defined_requirements()
     assigned = assignments(defined)
     cited = citations()
-    existing_pillars = {pillar for by_pillar in cited.values() for pillar in by_pillar}
+    implemented = implemented_milestone()
 
     # The verification requirements describe the tests themselves.
     unassigned = [name for name in defined
                   if name not in assigned and not name.startswith("VER-")]
     unknown = sorted(name for name in cited if name not in defined)
     gaps = []
+    not_due = 0
     for name in defined:
-        pillars = assigned.get(name)
+        pillars, milestone = assigned.get(name, (set(), 0))
         if not pillars:
             continue  # review only, or best effort
         covering = {pillar: files for pillar, files in cited.get(name, {}).items()
@@ -136,9 +161,15 @@ def main():
         if args.all and covering:
             files = sorted({file for files in covering.values() for file in files})
             print(f"covered  {name}  {', '.join(files)}")
-        if not covering and pillars & existing_pillars:
-            elsewhere = sorted({file for files in cited.get(name, {}).values() for file in files})
-            gaps.append((name, sorted(pillars), elsewhere))
+        if covering:
+            continue
+        if milestone > implemented:
+            not_due += 1
+            if args.all:
+                print(f"not due  {name}  from milestone {milestone}")
+            continue
+        elsewhere = sorted({file for files in cited.get(name, {}).values() for file in files})
+        gaps.append((name, sorted(pillars), elsewhere))
 
     for name, pillars, elsewhere in gaps:
         note = f"  (cited only in {', '.join(elsewhere)})" if elsewhere else ""
@@ -147,13 +178,11 @@ def main():
         print(f"unassigned  {name}  is in no row of the traceability table")
     for name in unknown:
         print(f"unknown  {name}  is cited by a test but not defined")
-    print(f"{len(defined)} requirements, {len(gaps)} gaps, {len(unassigned)} unassigned, "
-          f"{len(unknown)} unknown citations")
+    print(f"{len(defined)} requirements, {len(gaps)} gaps, {not_due} not due until a later "
+          f"milestone, {len(unassigned)} unassigned, {len(unknown)} unknown citations")
 
-    if args.check:
-        checked = [name for name, _, _ in gaps if name.rsplit("-", 1)[0] in args.group]
-        if checked or unknown:
-            return 1
+    if args.check and (gaps or unassigned or unknown):
+        return 1
     return 0
 
 

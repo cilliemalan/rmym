@@ -118,6 +118,22 @@ jobs:
           path: act-work/mym-rv64/elfs
           retention-days: 7
 
+  # The formatting of every source file of mym's own, with the version of
+  # clang-format the guest toolchain comes with.
+  format:
+    name: Formatting
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install clang-format
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y clang-format-22
+      - name: Check
+        run: git ls-files '*.cpp' '*.hpp' '*.h' '*.c' | xargs clang-format-22 --dry-run --Werror
+
   build:
     name: ${{ matrix.name }}
     needs: [guests, arch-tests]
@@ -144,11 +160,18 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      # What a Visual Studio developer prompt would set, for the steps after
+      # this one.
       - name: Set up the MSVC environment
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.msvc }}
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.msvc }} || exit /b 1
+          echo PATH=%PATH%>>"%GITHUB_ENV%"
+          echo INCLUDE=%INCLUDE%>>"%GITHUB_ENV%"
+          echo LIB=%LIB%>>"%GITHUB_ENV%"
+          echo LIBPATH=%LIBPATH%>>"%GITHUB_ENV%"
       - name: Choose Python
         run: echo "PYTHON=$([ "$RUNNER_OS" = Windows ] && echo python || echo python3)" >> "$GITHUB_ENV"
       - name: Configure
@@ -199,7 +222,4 @@ jobs:
           --programs guest-artifact/guests/bench
       - name: Requirement coverage
         if: matrix.name == 'Linux GCC'
-        run: >
-          $PYTHON scripts/requirement_coverage.py --check
-          --group BEH-ISA --group BEH-ARCH --group BEH-FP --group BEH-DET --group BEH-RUN
-          --group BEH-MEM --group INT-OP --group INT-RUN --group IMP-MEM --group IMP-TRACE
+        run: $PYTHON scripts/requirement_coverage.py --check
