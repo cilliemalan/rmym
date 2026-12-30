@@ -17,6 +17,7 @@
 #include "core/fp.hpp"
 #include "core/host/atomic.hpp"
 #include "core/host/fma.hpp"
+#include "core/host/placement.hpp"
 #include "core/rvc.hpp"
 #include "core/sbi.hpp"
 
@@ -305,7 +306,7 @@ constexpr u64 loaded(T value, bool is_signed) noexcept {
 // trap, an atomic, a privileged instruction) it hands to execute_slow, and
 // floating-point computation to execute_fp. Keeping those out of the loop
 // keeps its state in host registers.
-void Hart::run() {
+MYM_CACHE_LINE_ALIGNED void Hart::run() {
     const u32* const compressed = compressed_table();
     const DecodeTables& tables = decode_tables();
 

@@ -39,6 +39,7 @@ add_library(mymcore STATIC
     host/fma.hpp
     host/memory.cpp
     host/memory.hpp
+    host/placement.hpp
     interpreter.cpp
     kernel.cpp
     kernel.hpp

@@ -348,7 +348,10 @@ The work, in the order it was done, each step with its requirements and tests:
 
 All four are done. The guest tests and the benchmarks do not see kernel boot:
 the first are firmware boots compared with a simulator that has no such SBI,
-and the loop the second measure is unchanged.
+and the loop the second measure is unchanged. It did move, though, and ran a
+fifth slower for it, until its function was given a fixed alignment
+(`src/core/host/placement.hpp`): the benchmarks are to be run after a change
+to the core even when the loop is not touched.
 
 When this branch and the JIT meet, three things are checked by hand, since
 neither side's tests can see them alone:
