@@ -10,7 +10,7 @@
 
 #ifdef __riscv
 
-#define POWER ((volatile uint32_t*)0x00100000)
+#define POWER ((volatile uint32_t *)0x00100000)
 #define POWER_PASS 0x5555u
 #define POWER_FAIL 0x3333u
 
@@ -21,17 +21,17 @@ void benchmark_main(void) {
 }
 
 /* The compiler may call these for the loops it recognises. */
-void* memset(void* destination, int byte, size_t length) {
-    unsigned char* out = destination;
+void *memset(void *destination, int byte, size_t length) {
+    unsigned char *out = destination;
     while (length-- != 0) {
         *out++ = (unsigned char)byte;
     }
     return destination;
 }
 
-void* memcpy(void* destination, const void* source, size_t length) {
-    unsigned char* out = destination;
-    const unsigned char* in = source;
+void *memcpy(void *destination, const void *source, size_t length) {
+    unsigned char *out = destination;
+    const unsigned char *in = source;
     while (length-- != 0) {
         *out++ = *in++;
     }

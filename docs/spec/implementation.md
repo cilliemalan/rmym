@@ -69,9 +69,24 @@ between them at any instruction boundary.
   classification, half-precision conversions, rounding to an integer in place,
   and the scalar cryptography functions.
 
-As built, the interpreter decodes each instruction as it executes it and keeps
-no decoded cache. Compressed instructions are expanded to their 32-bit
-equivalents through a table. A hart's clock counts retired instructions, traps
+As built, the instruction set is one table in `src/core/decode.hpp`: each
+instruction's name, the layout of its operands, and the mask and match that
+make a word that instruction. The decoder is derived from it: lookup tables
+that say which instruction a word is, in one lookup for most of what programs
+execute, and a function that also extracts the operands, which is the form the
+JIT will take instructions in. `mymtest` checks the tables against a search of
+the table of instructions itself. No word is classified anywhere else
+(IMP-SEAM-003).
+
+The interpreter fetches an instruction, expands it through a table to its
+32-bit equivalent if it is compressed, has the decoder classify it, and
+switches on the answer; it decodes every instruction it executes and keeps no
+decoded cache. Its loop executes by itself the instructions that only compute
+on registers, and the loads and stores that the TLB lets go straight to host
+memory. Everything else (a slow memory access, a CSR, an atomic, a privileged
+instruction, floating-point computation, a trap) is a call out of the loop,
+which keeps the loop's own state, the program counter and the clock among it,
+in host registers. A hart's clock counts retired instructions, traps
 and time skipped in WFI (BEH-TIME-008); `mtime` is the clock divided by *R*, so
 the timer deadline is a clock value and a burst simply ends there.
 

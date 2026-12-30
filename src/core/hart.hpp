@@ -13,6 +13,9 @@
 
 namespace mym {
 
+/// An instruction, as the decoder names it (decode.hpp).
+enum class Op : u16;
+
 /// CSR addresses.
 namespace csr {
 inline constexpr u32 fflags = 0x001;
@@ -307,9 +310,9 @@ struct HartState {
 
 static_assert(std::is_standard_layout_v<HartState>);
 static_assert(offsetof(HartState, x) == 0);
-static_assert(offsetof(HartState, f) == 32 * 8);
-static_assert(offsetof(HartState, pc) == 64 * 8);
-static_assert(offsetof(HartState, clock) == 65 * 8);
+static_assert(offsetof(HartState, f) == 256);
+static_assert(offsetof(HartState, pc) == 512);
+static_assert(offsetof(HartState, clock) == 520);
 // Compiled code reads stop_at with a plain load, as the interpreter's relaxed
 // load is.
 static_assert(sizeof(std::atomic<u64>) == sizeof(u64) && std::atomic<u64>::is_always_lock_free);
@@ -439,7 +442,12 @@ private:
 
     bool fp_enabled() const noexcept { return (mstatus & mstatus::fs) != 0; }
     void set_fp_dirty() noexcept { mstatus |= mstatus::fs; }
-    bool landing_pads_enabled() const noexcept;
+    bool landing_pads_enabled() const noexcept {
+        const u64 enabled = privilege == privilege::machine      ? mseccfg & mseccfg_mlpe
+                            : privilege == privilege::supervisor ? menvcfg & envcfg::lpe
+                                                                 : senvcfg & envcfg::lpe;
+        return enabled != 0;
+    }
     /// Whether the current mode may use a cache-block instruction that the
     /// given envcfg field enables.
     bool envcfg_allows(u64 field) const noexcept;
@@ -479,10 +487,25 @@ private:
     bool store_fast(u64 address, T value) const noexcept;
     bool fetch_fast(u64 address, u32& instruction) const noexcept;
 
-    bool execute_system(u32 instruction, u64& next);
-    bool execute_fp(u32 instruction);
-    bool execute_fp_half(u32 instruction);
-    bool execute_fp_fused(u32 instruction);
+    /// How a CSR instruction changes the CSR.
+    enum class CsrWrite { replace, set, clear };
+
+    void raise(u64 trap_cause, u64 trap_value) noexcept;
+    void raise_illegal() noexcept;
+    void execute_slow(Op op, u32 instruction, u64 next);
+    void load_slowly(u32 instruction, unsigned size, bool is_signed, u64 next);
+    void store_slowly(u32 instruction, unsigned size, u64 next);
+    bool execute_system(Op op, u64& next);
+    bool execute_csr(u32 rd, u32 address, CsrWrite write, u64 operand, bool writes);
+    void execute_fp(Op op, u32 instruction, u64 next);
+    template <typename T>
+    T* atomic_target(u64 address, Access access, u64& physical);
+    template <typename T>
+    bool load_reserved(u32 rd, u64 address);
+    template <typename T>
+    bool store_conditional(u32 rd, u64 address, u64 source);
+    template <typename T, typename Update>
+    bool atomic_update(u32 rd, u64 address, u64 source, Update update);
 
     u32 id_;
     u32 instructions_per_tick_;

@@ -16,6 +16,7 @@ FetchContent_MakeAvailable(googletest)
 # and mymcore would put two copies of the core in one process.
 add_executable(mymtest
     capi_test.cpp
+    decode_test.cpp
     devices_test.cpp
     elf_test.cpp
     extensions_test.cpp

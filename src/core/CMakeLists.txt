@@ -15,6 +15,8 @@ add_library(mymcore STATIC
     bus.cpp
     bus.hpp
     crypto.hpp
+    decode.cpp
+    decode.hpp
     devices/clint.cpp
     devices/clint.hpp
     devices/plic.cpp

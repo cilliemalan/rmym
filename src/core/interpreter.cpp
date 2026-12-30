@@ -1,7 +1,8 @@
 // The interpreter: Hart::run and the instruction semantics it needs.
 //
-// One instruction is fetched, expanded if compressed, and executed by a switch
-// on its fields. Anything that can change which interrupt is deliverable ends
+// One instruction is fetched, expanded if compressed, classified by the
+// decoder (decode.hpp), and executed by a switch on what it is. Anything that
+// can change which interrupt is deliverable ends
 // the burst (Hart::end_burst) so that the machine re-evaluates it; the loop
 // itself only compares the clock with stop_at.
 #include "core/hart.hpp"
@@ -12,7 +13,7 @@
 #include <type_traits>
 
 #include "core/crypto.hpp"
-#include "core/encoding.hpp"
+#include "core/decode.hpp"
 #include "core/fp.hpp"
 #include "core/host/atomic.hpp"
 #include "core/host/fma.hpp"
@@ -22,39 +23,6 @@ namespace mym {
 
 namespace {
 
-constexpr u32 rd_of(u32 instruction) noexcept {
-    return (instruction >> 7) & 31;
-}
-constexpr u32 rs1_of(u32 instruction) noexcept {
-    return (instruction >> 15) & 31;
-}
-constexpr u32 rs2_of(u32 instruction) noexcept {
-    return (instruction >> 20) & 31;
-}
-constexpr u32 funct3_of(u32 instruction) noexcept {
-    return (instruction >> 12) & 7;
-}
-
-constexpr u64 imm_i(u32 i) noexcept {
-    return sext(i >> 20, 12);
-}
-constexpr u64 imm_s(u32 i) noexcept {
-    return sext(((i >> 25) << 5) | ((i >> 7) & 0x1f), 12);
-}
-constexpr u64 imm_b(u32 i) noexcept {
-    return sext(((i >> 31) << 12) | (((i >> 7) & 1) << 11) | (((i >> 25) & 0x3f) << 5) |
-                    (((i >> 8) & 0xf) << 1),
-                13);
-}
-constexpr u64 imm_u(u32 i) noexcept {
-    return sext32(i & 0xffff'f000u);
-}
-constexpr u64 imm_j(u32 i) noexcept {
-    return sext(((i >> 31) << 20) | (((i >> 12) & 0xff) << 12) | (((i >> 20) & 1) << 11) |
-                    (((i >> 21) & 0x3ff) << 1),
-                21);
-}
-
 constexpr i64 s64(u64 v) noexcept {
     return static_cast<i64>(v);
 }
@@ -63,6 +31,23 @@ constexpr i32 s32(u64 v) noexcept {
 }
 constexpr u32 low32(u64 v) noexcept {
     return static_cast<u32>(v);
+}
+/// The low `size` bytes of a value.
+constexpr u64 low_bytes(u64 v, unsigned size) noexcept {
+    return size == 8 ? v : v & ((u64{1} << (8 * size)) - 1);
+}
+constexpr i32 as_signed(u32 v) noexcept {
+    return static_cast<i32>(v);
+}
+constexpr i64 as_signed(u64 v) noexcept {
+    return static_cast<i64>(v);
+}
+/// A value loaded from memory as an integer register holds it.
+constexpr u64 sign_extended(u32 v) noexcept {
+    return sext32(v);
+}
+constexpr u64 sign_extended(u64 v) noexcept {
+    return v;
 }
 
 constexpr i64 min_i64 = std::numeric_limits<i64>::min();
@@ -153,53 +138,6 @@ constexpr u64 count(int n) noexcept {
     return static_cast<u64>(n);
 }
 
-/// The result of an AMO applied to the value in memory. `operation` is the
-/// instruction's funct5; the caller has checked that it names an AMO.
-template <typename T>
-constexpr T amo_result(u32 operation, T memory, T source) noexcept {
-    using Signed = std::make_signed_t<T>;
-    switch (operation) {
-    case 0x00:
-        return static_cast<T>(memory + source);
-    case 0x01:
-        return source;
-    case 0x04:
-        return memory ^ source;
-    case 0x08:
-        return memory | source;
-    case 0x0c:
-        return memory & source;
-    case 0x10:
-        return static_cast<Signed>(memory) < static_cast<Signed>(source) ? memory : source;
-    case 0x14:
-        return static_cast<Signed>(memory) > static_cast<Signed>(source) ? memory : source;
-    case 0x18:
-        return memory < source ? memory : source;
-    default: // 0x1c
-        return memory > source ? memory : source;
-    }
-}
-
-constexpr bool is_amo(u32 operation) noexcept {
-    return operation == 0x00 || operation == 0x01 || (operation & 3) == 0;
-}
-
-template <typename Bits>
-inline Bits arithmetic(u32 operation, Bits a, Bits b) noexcept {
-    const auto x = fp::value(a);
-    const auto y = fp::value(b);
-    switch (operation) {
-    case 0:
-        return fp::result(x + y);
-    case 1:
-        return fp::result(x - y);
-    case 2:
-        return fp::result(x * y);
-    default:
-        return fp::result(x / y);
-    }
-}
-
 template <typename Bits>
 constexpr Bits inject_sign(u32 kind, Bits a, Bits b) noexcept {
     const Bits sign_bit = fp::negate(Bits{0});
@@ -226,7 +164,53 @@ inline Bits fused(u32 operation, Bits a, Bits b, Bits c, u32& flags) noexcept {
     return fp::result(host::fused_multiply_add(fp::value(a), fp::value(b), fp::value(c)));
 }
 
+/// The value of format `Bits` that a floating-point register holds.
+template <typename Bits>
+constexpr Bits as(u64 reg) noexcept {
+    if constexpr (sizeof(Bits) == sizeof(u32)) {
+        return fp::unbox(reg);
+    } else {
+        return reg;
+    }
+}
+/// A value as a floating-point register holds it.
+constexpr u64 reg(u32 value) noexcept {
+    return fp::box(value);
+}
+constexpr u64 reg(u64 value) noexcept {
+    return value;
+}
+/// A value in double precision, which holds every single-precision value.
+inline u64 as_double(u32 value) noexcept {
+    return fp::widen(value);
+}
+constexpr u64 as_double(u64 value) noexcept {
+    return value;
+}
+
 } // namespace
+
+/// Puts the host in the rounding mode an instruction asks for, if it is not
+/// in it already. Returns false if the mode is not one.
+inline bool Hart::begin_rounding(unsigned rm) noexcept {
+    const unsigned effective = rm == fp::rounding::dynamic ? frm : rm;
+    if (effective > fp::rounding::nearest_max_magnitude) {
+        return false;
+    }
+    if (effective != frm) {
+        std::fesetround(fp::host_rounding(effective));
+        rounding_switched_ = true;
+    }
+    return true;
+}
+
+/// Puts the host back in the guest's dynamic rounding mode.
+inline void Hart::end_rounding() noexcept {
+    if (rounding_switched_) {
+        rounding_switched_ = false;
+        std::fesetround(fp::host_rounding(frm));
+    }
+}
 
 // The fast paths: an access that lies within one page whose TLB entry allows
 // it goes straight to host memory. Everything else takes the slow path.
@@ -268,860 +252,983 @@ inline bool Hart::fetch_fast(u64 address, u32& instruction) const noexcept {
     return true;
 }
 
-// Loads `type` from `address` into `target`, or leaves for the fault path.
-#define MYM_LOAD(type, address, target)                                                            \
-    do {                                                                                           \
-        type fast_value_{};                                                                        \
-        if (load_fast<type>((address), fast_value_)) [[likely]] {                                  \
-            (target) = fast_value_;                                                                \
-        } else {                                                                                   \
-            u64 slow_value_ = 0;                                                                   \
-            if (!load_slow((address), sizeof(type), slow_value_)) {                                \
-                goto fault;                                                                        \
-            }                                                                                      \
-            (target) = static_cast<type>(slow_value_);                                             \
-        }                                                                                          \
-    } while (false)
+// Every instruction of A. Each has a word and a doubleword form.
+#define MYM_ATOMICS(X)                                                                             \
+    X(lr)                                                                                          \
+    X(sc)                                                                                          \
+    X(amoswap)                                                                                     \
+    X(amoadd)                                                                                      \
+    X(amoxor)                                                                                      \
+    X(amoand)                                                                                      \
+    X(amoor)                                                                                       \
+    X(amomin)                                                                                      \
+    X(amomax)                                                                                      \
+    X(amominu)                                                                                     \
+    X(amomaxu)
 
-// Stores `value` as `type` at `address`, or leaves for the fault path.
-#define MYM_STORE(type, address, value)                                                            \
-    do {                                                                                           \
-        if (!store_fast<type>((address), static_cast<type>(value))) [[unlikely]] {                 \
-            if (!store_slow((address), sizeof(type), static_cast<type>(value))) {                  \
-                goto fault;                                                                        \
-            }                                                                                      \
-        }                                                                                          \
-    } while (false)
+// The loads and stores of the integer registers: X(name, type in memory,
+// whether a load sign-extends).
+#define MYM_LOADS(X)                                                                               \
+    X(lb, u8, true)                                                                                \
+    X(lh, u16, true)                                                                               \
+    X(lw, u32, true)                                                                               \
+    X(ld, u64, false)                                                                              \
+    X(lbu, u8, false)                                                                              \
+    X(lhu, u16, false)                                                                             \
+    X(lwu, u32, false)
+#define MYM_STORES(X)                                                                              \
+    X(sb, u8)                                                                                      \
+    X(sh, u16)                                                                                     \
+    X(sw, u32)                                                                                     \
+    X(sd, u64)
+// And of the floating-point registers: X(name, type in memory, how a loaded
+// value is boxed into a register).
+#define MYM_FP_LOADS(X)                                                                            \
+    X(flh, u16, fp::box16)                                                                         \
+    X(flw, u32, fp::box)                                                                           \
+    X(fld, u64, u64)
+#define MYM_FP_STORES(X)                                                                           \
+    X(fsh, u16)                                                                                    \
+    X(fsw, u32)                                                                                    \
+    X(fsd, u64)
 
+/// The value a load leaves in its register.
+template <typename T>
+constexpr u64 loaded(T value, bool is_signed) noexcept {
+    return is_signed ? sext(value, 8 * sizeof(T)) : u64{value};
+}
+
+// The interpreter's loop. It executes by itself every instruction that only
+// computes on registers, and a load or store that the TLB lets go straight to
+// host memory. Whatever needs more than that (a slow memory access, a CSR, a
+// trap, an atomic, a privileged instruction) it hands to execute_slow, and
+// floating-point computation to execute_fp. Keeping those out of the loop
+// keeps its state in host registers.
 void Hart::run() {
     const u32* const compressed = compressed_table();
+    const DecodeTables& tables = decode_tables();
+
+    // The program counter and the clock are carried from one instruction to
+    // the next in registers. The hart's own are kept up to date all the same,
+    // for whatever a slow path wants of them, and are read again after one.
+    u64 at = pc;
+    u64 now = clock;
 
     for (;;) {
-        if (clock >= stop_at.load(std::memory_order_relaxed)) {
+        if (now >= stop_at.load(std::memory_order_relaxed)) {
             return;
         }
 
-        const u64 at = pc;
-        u64 next = 0;
-        u32 raw = 0; // the instruction as fetched, for mtval
-        u32 insn = 0;
-        u64 trap_cause = 0;
-        u64 trap_value = 0;
-
+        u32 raw = 0;
         if (!fetch_fast(at, raw)) [[unlikely]] {
-            if (!fetch_slow(at, raw)) {
-                goto fault;
+            // A local of its own, so that `raw` need not live in memory.
+            u32 fetched = 0;
+            const bool fetched_it = fetch_slow(at, fetched);
+            // Nothing the loop holds outlives a call: it is all read again.
+            at = pc;
+            now = clock;
+            if (!fetched_it) {
+                raise(fault_cause_, fault_address_);
+                at = pc;
+                now = clock;
+                continue;
             }
+            raw = fetched;
         }
+        u32 insn = raw;
+        u64 next = at + 4;
+        Op op = Op::illegal;
+        // What a load or store that missed the TLB tells its slow path.
+        unsigned access_size = 0;
+        bool load_is_signed = false;
         if ((raw & 3) != 3) {
-            raw &= 0xffff;
-            insn = compressed[raw];
+            insn = compressed[raw & 0xffff];
             next = at + 2;
-        } else {
-            insn = raw;
-            next = at + 4;
         }
 
         {
+            // What the fields would be, whatever the instruction turns out
+            // to be: reading the registers does not wait for the decoder.
             const u32 rd = rd_of(insn);
-            const u32 rs1 = rs1_of(insn);
-            const u32 rs2 = rs2_of(insn);
-            const u32 funct3 = funct3_of(insn);
+            const u64 a = x[rs1_of(insn)];
+            const u64 b = x[rs2_of(insn)];
 
-            switch (insn & 0x7f) {
-            case opcode::lui:
+            // No default: the compiler says which instruction has no case.
+            op = classify(tables, insn);
+            switch (op) {
+            case Op::lui:
                 x[rd] = imm_u(insn);
                 break;
-
-            case opcode::auipc: // also the landing pad, which does nothing here
+            case Op::auipc: // also the landing pad, which does nothing here
                 x[rd] = at + imm_u(insn);
                 break;
-
-            case opcode::jal:
+            case Op::jal:
                 x[rd] = next;
                 next = at + imm_j(insn);
                 break;
-
-            case opcode::jalr: {
-                if (funct3 != 0) {
-                    goto illegal;
-                }
-                const u64 target = (x[rs1] + imm_i(insn)) & ~u64{1};
+            case Op::jalr:
                 x[rd] = next;
-                next = target;
+                next = (a + imm_i(insn)) & ~u64{1};
                 // Zicfilp: an indirect jump that is not a return (x1, x5) and
                 // is not software-guarded (x7) must land on a landing pad.
-                if (landing_pads_enabled() && rs1 != 1 && rs1 != 5 && rs1 != 7) [[unlikely]] {
-                    landing_pad_expected = true;
-                    end_burst();
-                }
-                break;
-            }
-
-            case opcode::branch: {
-                const u64 a = x[rs1];
-                const u64 b = x[rs2];
-                bool taken = false;
-                switch (funct3) {
-                case 0:
-                    taken = a == b;
-                    break;
-                case 1:
-                    taken = a != b;
-                    break;
-                case 4:
-                    taken = s64(a) < s64(b);
-                    break;
-                case 5:
-                    taken = s64(a) >= s64(b);
-                    break;
-                case 6:
-                    taken = a < b;
-                    break;
-                case 7:
-                    taken = a >= b;
-                    break;
-                default:
-                    goto illegal;
-                }
-                if (taken) {
-                    next = at + imm_b(insn);
-                }
-                break;
-            }
-
-            case opcode::load: {
-                const u64 address = x[rs1] + imm_i(insn);
-                switch (funct3) {
-                case 0: {
-                    u8 value = 0;
-                    MYM_LOAD(u8, address, value);
-                    x[rd] = sext(value, 8);
-                    break;
-                }
-                case 1: {
-                    u16 value = 0;
-                    MYM_LOAD(u16, address, value);
-                    x[rd] = sext(value, 16);
-                    break;
-                }
-                case 2: {
-                    u32 value = 0;
-                    MYM_LOAD(u32, address, value);
-                    x[rd] = sext32(value);
-                    break;
-                }
-                case 3:
-                    MYM_LOAD(u64, address, x[rd]);
-                    break;
-                case 4:
-                    MYM_LOAD(u8, address, x[rd]);
-                    break;
-                case 5:
-                    MYM_LOAD(u16, address, x[rd]);
-                    break;
-                case 6:
-                    MYM_LOAD(u32, address, x[rd]);
-                    break;
-                default:
-                    goto illegal;
-                }
-                break;
-            }
-
-            case opcode::store: {
-                const u64 address = x[rs1] + imm_s(insn);
-                const u64 value = x[rs2];
-                switch (funct3) {
-                case 0:
-                    MYM_STORE(u8, address, value);
-                    break;
-                case 1:
-                    MYM_STORE(u16, address, value);
-                    break;
-                case 2:
-                    MYM_STORE(u32, address, value);
-                    break;
-                case 3:
-                    MYM_STORE(u64, address, value);
-                    break;
-                default:
-                    goto illegal;
-                }
-                break;
-            }
-
-            case opcode::op_imm: {
-                const u64 a = x[rs1];
-                const u64 imm = imm_i(insn);
-                const u32 shamt = (insn >> 20) & 63;
-                const u32 funct6 = insn >> 26;
-                switch (funct3) {
-                case 0:
-                    x[rd] = a + imm;
-                    break;
-                case 2:
-                    x[rd] = s64(a) < s64(imm) ? 1 : 0;
-                    break;
-                case 3:
-                    x[rd] = a < imm ? 1 : 0;
-                    break;
-                case 4:
-                    x[rd] = a ^ imm;
-                    break;
-                case 6:
-                    x[rd] = a | imm;
-                    break;
-                case 7:
-                    x[rd] = a & imm;
-                    break;
-                case 1:
-                    switch (funct6) {
-                    case 0x00: // slli
-                        x[rd] = a << shamt;
-                        break;
-                    case 0x0a: // bseti
-                        x[rd] = a | (u64{1} << shamt);
-                        break;
-                    case 0x12: // bclri
-                        x[rd] = a & ~(u64{1} << shamt);
-                        break;
-                    case 0x1a: // binvi
-                        x[rd] = a ^ (u64{1} << shamt);
-                        break;
-                    case 0x04: // Zknh
-                        switch (insn >> 20) {
-                        case 0x100:
-                            x[rd] = crypto::sha256sum0(a);
-                            break;
-                        case 0x101:
-                            x[rd] = crypto::sha256sum1(a);
-                            break;
-                        case 0x102:
-                            x[rd] = crypto::sha256sig0(a);
-                            break;
-                        case 0x103:
-                            x[rd] = crypto::sha256sig1(a);
-                            break;
-                        case 0x104:
-                            x[rd] = crypto::sha512sum0(a);
-                            break;
-                        case 0x105:
-                            x[rd] = crypto::sha512sum1(a);
-                            break;
-                        case 0x106:
-                            x[rd] = crypto::sha512sig0(a);
-                            break;
-                        case 0x107:
-                            x[rd] = crypto::sha512sig1(a);
-                            break;
-                        default:
-                            goto illegal;
-                        }
-                        break;
-                    case 0x0c:                       // Zknd, Zkne
-                        if ((insn >> 20) == 0x300) { // aes64im
-                            x[rd] = crypto::aes64im(a);
-                        } else if ((insn >> 24) == 0x31 && (shamt & 15) <= 10) { // aes64ks1i
-                            x[rd] = crypto::aes64ks1i(a, shamt & 15);
-                        } else {
-                            goto illegal;
-                        }
-                        break;
-                    case 0x18:
-                        switch (insn >> 20) {
-                        case 0x600: // clz
-                            x[rd] = count(std::countl_zero(a));
-                            break;
-                        case 0x601: // ctz
-                            x[rd] = count(std::countr_zero(a));
-                            break;
-                        case 0x602: // cpop
-                            x[rd] = count(std::popcount(a));
-                            break;
-                        case 0x604: // sext.b
-                            x[rd] = sext(a, 8);
-                            break;
-                        case 0x605: // sext.h
-                            x[rd] = sext(a, 16);
-                            break;
-                        default:
-                            goto illegal;
-                        }
-                        break;
-                    default:
-                        goto illegal;
-                    }
-                    break;
-                default: // 5
-                    switch (funct6) {
-                    case 0x00: // srli
-                        x[rd] = a >> shamt;
-                        break;
-                    case 0x10: // srai
-                        x[rd] = static_cast<u64>(s64(a) >> shamt);
-                        break;
-                    case 0x18: // rori
-                        x[rd] = std::rotr(a, static_cast<int>(shamt));
-                        break;
-                    case 0x12: // bexti
-                        x[rd] = (a >> shamt) & 1;
-                        break;
-                    case 0x0a: // orc.b
-                        if ((insn >> 20) != 0x287) {
-                            goto illegal;
-                        }
-                        x[rd] = or_combine_bytes(a);
-                        break;
-                    case 0x1a:
-                        if ((insn >> 20) == 0x6b8) { // rev8
-                            x[rd] = reverse_bytes(a);
-                        } else if ((insn >> 20) == 0x687) { // brev8
-                            x[rd] = crypto::reverse_bits_in_bytes(a);
-                        } else {
-                            goto illegal;
-                        }
-                        break;
-                    default:
-                        goto illegal;
-                    }
-                    break;
-                }
-                break;
-            }
-
-            case opcode::op_imm_32: {
-                const u64 a = x[rs1];
-                const u32 shamt = rs2;
-                const u32 funct7 = insn >> 25;
-                switch (funct3) {
-                case 0: // addiw
-                    x[rd] = sext32(a + imm_i(insn));
-                    break;
-                case 1:
-                    if (funct7 == 0x00) { // slliw
-                        x[rd] = sext32(low32(a) << shamt);
-                    } else if ((insn >> 26) == 0x02) { // slli.uw
-                        x[rd] = static_cast<u64>(low32(a)) << ((insn >> 20) & 63);
-                    } else if (funct7 == 0x30 && rs2 == 0) { // clzw
-                        x[rd] = count(std::countl_zero(low32(a)));
-                    } else if (funct7 == 0x30 && rs2 == 1) { // ctzw
-                        x[rd] = count(std::countr_zero(low32(a)));
-                    } else if (funct7 == 0x30 && rs2 == 2) { // cpopw
-                        x[rd] = count(std::popcount(low32(a)));
-                    } else {
-                        goto illegal;
-                    }
-                    break;
-                case 5:
-                    if (funct7 == 0x00) { // srliw
-                        x[rd] = sext32(low32(a) >> shamt);
-                    } else if (funct7 == 0x20) { // sraiw
-                        x[rd] = sext32(static_cast<u32>(s32(a) >> shamt));
-                    } else if (funct7 == 0x30) { // roriw
-                        x[rd] = sext32(std::rotr(low32(a), static_cast<int>(shamt)));
-                    } else {
-                        goto illegal;
-                    }
-                    break;
-                default:
-                    goto illegal;
-                }
-                break;
-            }
-
-            case opcode::op: {
-                const u64 a = x[rs1];
-                const u64 b = x[rs2];
-                const u32 shamt = static_cast<u32>(b & 63);
-                switch (((insn >> 25) << 3) | funct3) {
-                case 0x000:
-                    x[rd] = a + b;
-                    break;
-                case 0x001:
-                    x[rd] = a << shamt;
-                    break;
-                case 0x002:
-                    x[rd] = s64(a) < s64(b) ? 1 : 0;
-                    break;
-                case 0x003:
-                    x[rd] = a < b ? 1 : 0;
-                    break;
-                case 0x004:
-                    x[rd] = a ^ b;
-                    break;
-                case 0x005:
-                    x[rd] = a >> shamt;
-                    break;
-                case 0x006:
-                    x[rd] = a | b;
-                    break;
-                case 0x007:
-                    x[rd] = a & b;
-                    break;
-                case 0x100:
-                    x[rd] = a - b;
-                    break;
-                case 0x105:
-                    x[rd] = static_cast<u64>(s64(a) >> shamt);
-                    break;
-                // M
-                case 0x008:
-                    x[rd] = a * b;
-                    break;
-                case 0x009:
-                    x[rd] = mulh(a, b);
-                    break;
-                case 0x00a:
-                    x[rd] = mulhsu(a, b);
-                    break;
-                case 0x00b:
-                    x[rd] = mulhu(a, b);
-                    break;
-                case 0x00c:
-                    x[rd] = divide(a, b);
-                    break;
-                case 0x00d:
-                    x[rd] = b == 0 ? ~u64{0} : a / b;
-                    break;
-                case 0x00e:
-                    x[rd] = remainder(a, b);
-                    break;
-                case 0x00f:
-                    x[rd] = b == 0 ? a : a % b;
-                    break;
-                // Zba
-                case 0x082:
-                    x[rd] = (a << 1) + b;
-                    break;
-                case 0x084:
-                    x[rd] = (a << 2) + b;
-                    break;
-                case 0x086:
-                    x[rd] = (a << 3) + b;
-                    break;
-                // Zbb
-                case 0x104:
-                    x[rd] = ~(a ^ b);
-                    break;
-                case 0x106:
-                    x[rd] = a | ~b;
-                    break;
-                case 0x107:
-                    x[rd] = a & ~b;
-                    break;
-                case 0x02c:
-                    x[rd] = s64(a) < s64(b) ? a : b;
-                    break;
-                case 0x02d:
-                    x[rd] = a < b ? a : b;
-                    break;
-                case 0x02e:
-                    x[rd] = s64(a) > s64(b) ? a : b;
-                    break;
-                case 0x02f:
-                    x[rd] = a > b ? a : b;
-                    break;
-                case 0x181:
-                    x[rd] = std::rotl(a, static_cast<int>(shamt));
-                    break;
-                case 0x185:
-                    x[rd] = std::rotr(a, static_cast<int>(shamt));
-                    break;
-                // Zbc
-                case 0x029:
-                    x[rd] = clmul(a, b);
-                    break;
-                case 0x02a:
-                    x[rd] = clmulr(a, b);
-                    break;
-                case 0x02b:
-                    x[rd] = clmulh(a, b);
-                    break;
-                // Zbkb
-                case 0x024: // pack
-                    x[rd] = (b << 32) | low32(a);
-                    break;
-                case 0x027: // packh
-                    x[rd] = ((b & 0xff) << 8) | (a & 0xff);
-                    break;
-                // Zbkx
-                case 0x0a2:
-                    x[rd] = crypto::permute(a, b, 4);
-                    break;
-                case 0x0a4:
-                    x[rd] = crypto::permute(a, b, 8);
-                    break;
-                // Zicond
-                case 0x03d: // czero.eqz
-                    x[rd] = b == 0 ? 0 : a;
-                    break;
-                case 0x03f: // czero.nez
-                    x[rd] = b != 0 ? 0 : a;
-                    break;
-                // Zknd, Zkne
-                case 0x0c8:
-                    x[rd] = crypto::aes64es(a, b);
-                    break;
-                case 0x0d8:
-                    x[rd] = crypto::aes64esm(a, b);
-                    break;
-                case 0x0e8:
-                    x[rd] = crypto::aes64ds(a, b);
-                    break;
-                case 0x0f8:
-                    x[rd] = crypto::aes64dsm(a, b);
-                    break;
-                case 0x1f8:
-                    x[rd] = crypto::aes64ks2(a, b);
-                    break;
-                // Zbs
-                case 0x0a1:
-                    x[rd] = a | (u64{1} << shamt);
-                    break;
-                case 0x121:
-                    x[rd] = a & ~(u64{1} << shamt);
-                    break;
-                case 0x125:
-                    x[rd] = (a >> shamt) & 1;
-                    break;
-                case 0x1a1:
-                    x[rd] = a ^ (u64{1} << shamt);
-                    break;
-                default:
-                    goto illegal;
-                }
-                break;
-            }
-
-            case opcode::op_32: {
-                const u64 a = x[rs1];
-                const u64 b = x[rs2];
-                const u32 shamt = static_cast<u32>(b & 31);
-                switch (((insn >> 25) << 3) | funct3) {
-                case 0x000:
-                    x[rd] = sext32(a + b);
-                    break;
-                case 0x001:
-                    x[rd] = sext32(low32(a) << shamt);
-                    break;
-                case 0x005:
-                    x[rd] = sext32(low32(a) >> shamt);
-                    break;
-                case 0x100:
-                    x[rd] = sext32(a - b);
-                    break;
-                case 0x105:
-                    x[rd] = sext32(static_cast<u32>(s32(a) >> shamt));
-                    break;
-                // M
-                case 0x008:
-                    x[rd] = sext32(a * b);
-                    break;
-                case 0x00c:
-                    x[rd] = divide_word(a, b);
-                    break;
-                case 0x00d:
-                    x[rd] = divide_word_unsigned(a, b);
-                    break;
-                case 0x00e:
-                    x[rd] = remainder_word(a, b);
-                    break;
-                case 0x00f:
-                    x[rd] = remainder_word_unsigned(a, b);
-                    break;
-                // Zba
-                case 0x020:
-                    x[rd] = low32(a) + b;
-                    break;
-                case 0x082:
-                    x[rd] = (static_cast<u64>(low32(a)) << 1) + b;
-                    break;
-                case 0x084:
-                    x[rd] = (static_cast<u64>(low32(a)) << 2) + b;
-                    break;
-                case 0x086:
-                    x[rd] = (static_cast<u64>(low32(a)) << 3) + b;
-                    break;
-                // Zbb
-                case 0x024: // packw, of which zext.h is the case rs2 = x0
-                    x[rd] = sext32(((b & 0xffff) << 16) | (a & 0xffff));
-                    break;
-                case 0x181:
-                    x[rd] = sext32(std::rotl(low32(a), static_cast<int>(shamt)));
-                    break;
-                case 0x185:
-                    x[rd] = sext32(std::rotr(low32(a), static_cast<int>(shamt)));
-                    break;
-                default:
-                    goto illegal;
-                }
-                break;
-            }
-
-            case opcode::misc_mem:
-                // fence (and pause) and fence.i do nothing: one hart needs no
-                // ordering, and code is never cached across a write
-                // (IMP-INV-002).
-                if (funct3 == 2 && rd == 0) {
-                    // Zicbom and Zicboz. There is no cache: the management
-                    // instructions only check that they are allowed.
-                    switch (insn >> 20) {
-                    case 0: // cbo.inval
-                        if (!envcfg_allows(envcfg::cbie)) {
-                            goto illegal;
-                        }
-                        if (!probe_block(x[rs1])) {
-                            goto fault;
-                        }
-                        break;
-                    case 1: // cbo.clean
-                    case 2: // cbo.flush
-                        if (!envcfg_allows(envcfg::cbcfe)) {
-                            goto illegal;
-                        }
-                        if (!probe_block(x[rs1])) {
-                            goto fault;
-                        }
-                        break;
-                    case 4: // cbo.zero
-                        if (!envcfg_allows(envcfg::cbze)) {
-                            goto illegal;
-                        }
-                        if (!zero_block(x[rs1])) {
-                            goto fault;
-                        }
-                        break;
-                    default:
-                        goto illegal;
-                    }
-                } else if (funct3 > 1) {
-                    goto illegal;
-                }
-                break;
-
-            case opcode::system: {
-                if (funct3 == 0) {
-                    if (insn == 0x0000'0073) { // ecall
-                        trap_cause = cause::user_ecall + privilege;
-                        trap_value = 0;
-                        goto trap;
-                    }
-                    if (insn == 0x0010'0073) { // ebreak (BEH-ARCH-006)
-                        trap_cause = cause::breakpoint;
-                        trap_value = at;
-                        goto trap;
-                    }
-                    if (!execute_system(insn, next)) {
-                        goto illegal;
-                    }
-                    break;
-                }
-                if (funct3 == 4) {
-                    // Zimop: mop.r.n and mop.rr.n write zero to rd.
-                    const bool is_mop = (insn & 0xb3c0'0000u) == 0x81c0'0000u ||
-                                        (insn & 0xb200'0000u) == 0x8200'0000u;
-                    if (!is_mop) {
-                        goto illegal;
-                    }
-                    x[rd] = 0;
-                    break;
-                }
-                // Zicsr. The operand is rs1, or the rs1 field itself.
-                const u32 address = insn >> 20;
-                const u64 operand = (funct3 & 4) != 0 ? rs1 : x[rs1];
-                const u32 operation = funct3 & 3;
-                const bool writes = operation == 1 || rs1 != 0;
-                u64 old = 0;
-                if (!csr_permitted(address) || !csr_read(address, old)) {
-                    goto illegal;
-                }
-                if (writes) {
-                    // Setting or clearing bits of mip works on the bit
-                    // software wrote for the supervisor external interrupt,
-                    // not on the level of the line that is ORed into it.
-                    const u64 base = address == csr::mip
-                                         ? (old & ~interrupt::sei) | (mip & interrupt::sei)
-                                         : old;
-                    const u64 updated = operation == 1   ? operand
-                                        : operation == 2 ? base | operand
-                                                         : base & ~operand;
-                    if (!csr_write(address, updated, true)) {
-                        goto illegal;
+                if (landing_pads_enabled()) [[unlikely]] {
+                    const u32 rs1 = rs1_of(insn);
+                    if (rs1 != 1 && rs1 != 5 && rs1 != 7) {
+                        landing_pad_expected = true;
+                        end_burst();
                     }
                 }
-                x[rd] = old;
-                break;
-            }
-
-            case opcode::amo: {
-                const u32 operation = insn >> 27;
-                const u64 address = x[rs1];
-                const u64 source = x[rs2];
-                if (funct3 != 2 && funct3 != 3) {
-                    goto illegal;
-                }
-                const unsigned size = funct3 == 2 ? 4 : 8;
-                const bool is_load_reserved = operation == 0x02;
-                const bool is_store_conditional = operation == 0x03;
-                if (is_load_reserved ? rs2 != 0 : !is_store_conditional && !is_amo(operation)) {
-                    goto illegal;
-                }
-                if ((address & (size - 1)) != 0) {
-                    trap_cause =
-                        is_load_reserved ? cause::load_misaligned : cause::store_misaligned;
-                    trap_value = address;
-                    goto trap;
-                }
-                // Atomics work on RAM only; devices do not support them. A
-                // store-conditional needs write access whether or not it
-                // goes on to store.
-                u64 physical = 0;
-                u8* const memory = ram_for(
-                    address, size, is_load_reserved ? Access::read : Access::write, physical);
-                if (memory == nullptr) {
-                    goto fault;
-                }
-                auto* const word = reinterpret_cast<u32*>(memory);
-                auto* const doubleword = reinterpret_cast<u64*>(memory);
-                u64 stored_value = 0;
-                bool stored = !is_load_reserved;
-
-                if (is_load_reserved) {
-                    const u64 value =
-                        size == 4 ? host::atomic_load(word) : host::atomic_load(doubleword);
-                    reservation_valid = true;
-                    reservation_size = size;
-                    reservation_address = physical;
-                    reservation_value = value;
-                    x[rd] = size == 4 ? sext32(value) : value;
-                } else if (is_store_conditional) {
-                    // A compare-and-swap against the value the load-reserved
-                    // read (ADR-0004).
-                    stored = reservation_valid && reservation_address == physical &&
-                             reservation_size == size;
-                    if (stored && size == 4) {
-                        u32 expected = low32(reservation_value);
-                        stored = host::compare_exchange(word, expected, low32(source));
-                    } else if (stored) {
-                        u64 expected = reservation_value;
-                        stored = host::compare_exchange(doubleword, expected, source);
-                    }
-                    reservation_valid = false;
-                    stored_value = size == 4 ? low32(source) : source;
-                    x[rd] = stored ? 0 : 1;
-                } else if (size == 4) {
-                    u32 old = host::atomic_load(word);
-                    u32 updated = amo_result<u32>(operation, old, low32(source));
-                    while (!host::compare_exchange(word, old, updated)) {
-                        updated = amo_result<u32>(operation, old, low32(source));
-                    }
-                    stored_value = updated;
-                    x[rd] = sext32(old);
-                } else {
-                    u64 old = host::atomic_load(doubleword);
-                    u64 updated = amo_result<u64>(operation, old, source);
-                    while (!host::compare_exchange(doubleword, old, updated)) {
-                        updated = amo_result<u64>(operation, old, source);
-                    }
-                    stored_value = updated;
-                    x[rd] = old;
-                }
-                if (stored && store_logging_) [[unlikely]] {
-                    logged_stores_.push_back(LoggedStore{address, stored_value, size});
-                }
-                break;
-            }
-
-            case opcode::load_fp: {
-                if (!fp_enabled()) {
-                    goto illegal;
-                }
-                const u64 address = x[rs1] + imm_i(insn);
-                if (funct3 == 1) { // flh
-                    u16 value = 0;
-                    MYM_LOAD(u16, address, value);
-                    f[rd] = fp::box16(value);
-                } else if (funct3 == 2) {
-                    u32 value = 0;
-                    MYM_LOAD(u32, address, value);
-                    f[rd] = fp::box(value);
-                } else if (funct3 == 3) {
-                    MYM_LOAD(u64, address, f[rd]);
-                } else {
-                    goto illegal;
-                }
-                set_fp_dirty();
-                break;
-            }
-
-            case opcode::store_fp: {
-                if (!fp_enabled()) {
-                    goto illegal;
-                }
-                const u64 address = x[rs1] + imm_s(insn);
-                if (funct3 == 1) { // fsh
-                    MYM_STORE(u16, address, f[rs2]);
-                } else if (funct3 == 2) {
-                    MYM_STORE(u32, address, f[rs2]);
-                } else if (funct3 == 3) {
-                    MYM_STORE(u64, address, f[rs2]);
-                } else {
-                    goto illegal;
-                }
-                break;
-            }
-
-            case opcode::madd:
-            case opcode::msub:
-            case opcode::nmsub:
-            case opcode::nmadd:
-                if (!execute_fp_fused(insn)) {
-                    goto illegal;
-                }
                 break;
 
-            case opcode::op_fp:
-                if (!execute_fp(insn)) {
-                    goto illegal;
-                }
+            case Op::beq:
+                next = a == b ? at + imm_b(insn) : next;
+                break;
+            case Op::bne:
+                next = a != b ? at + imm_b(insn) : next;
+                break;
+            case Op::blt:
+                next = s64(a) < s64(b) ? at + imm_b(insn) : next;
+                break;
+            case Op::bge:
+                next = s64(a) >= s64(b) ? at + imm_b(insn) : next;
+                break;
+            case Op::bltu:
+                next = a < b ? at + imm_b(insn) : next;
+                break;
+            case Op::bgeu:
+                next = a >= b ? at + imm_b(insn) : next;
                 break;
 
-            default:
-                goto illegal;
+            case Op::addi:
+                x[rd] = a + imm_i(insn);
+                break;
+            case Op::slti:
+                x[rd] = s64(a) < s64(imm_i(insn)) ? 1 : 0;
+                break;
+            case Op::sltiu:
+                x[rd] = a < imm_i(insn) ? 1 : 0;
+                break;
+            case Op::xori:
+                x[rd] = a ^ imm_i(insn);
+                break;
+            case Op::ori:
+                x[rd] = a | imm_i(insn);
+                break;
+            case Op::andi:
+                x[rd] = a & imm_i(insn);
+                break;
+            case Op::slli:
+                x[rd] = a << shamt_of(insn);
+                break;
+            case Op::srli:
+                x[rd] = a >> shamt_of(insn);
+                break;
+            case Op::srai:
+                x[rd] = static_cast<u64>(s64(a) >> shamt_of(insn));
+                break;
+
+            // For a word shift the rs2 field is the shift amount.
+            case Op::addiw:
+                x[rd] = sext32(a + imm_i(insn));
+                break;
+            case Op::slliw:
+                x[rd] = sext32(low32(a) << rs2_of(insn));
+                break;
+            case Op::srliw:
+                x[rd] = sext32(low32(a) >> rs2_of(insn));
+                break;
+            case Op::sraiw:
+                x[rd] = sext32(static_cast<u32>(s32(a) >> rs2_of(insn)));
+                break;
+
+            case Op::add:
+                x[rd] = a + b;
+                break;
+            case Op::sub:
+                x[rd] = a - b;
+                break;
+            case Op::sll:
+                x[rd] = a << (b & 63);
+                break;
+            case Op::slt:
+                x[rd] = s64(a) < s64(b) ? 1 : 0;
+                break;
+            case Op::sltu:
+                x[rd] = a < b ? 1 : 0;
+                break;
+            case Op::xor_:
+                x[rd] = a ^ b;
+                break;
+            case Op::srl:
+                x[rd] = a >> (b & 63);
+                break;
+            case Op::sra:
+                x[rd] = static_cast<u64>(s64(a) >> (b & 63));
+                break;
+            case Op::or_:
+                x[rd] = a | b;
+                break;
+            case Op::and_:
+                x[rd] = a & b;
+                break;
+
+            case Op::addw:
+                x[rd] = sext32(a + b);
+                break;
+            case Op::subw:
+                x[rd] = sext32(a - b);
+                break;
+            case Op::sllw:
+                x[rd] = sext32(low32(a) << (b & 31));
+                break;
+            case Op::srlw:
+                x[rd] = sext32(low32(a) >> (b & 31));
+                break;
+            case Op::sraw:
+                x[rd] = sext32(static_cast<u32>(s32(a) >> (b & 31)));
+                break;
+
+            // fence (and pause) and fence.i do nothing: one hart needs no
+            // ordering, and code is never cached across a write
+            // (IMP-INV-002).
+            case Op::fence:
+            case Op::fence_i:
+                break;
+
+            // M
+            case Op::mul:
+                x[rd] = a * b;
+                break;
+            case Op::mulh:
+                x[rd] = mulh(a, b);
+                break;
+            case Op::mulhsu:
+                x[rd] = mulhsu(a, b);
+                break;
+            case Op::mulhu:
+                x[rd] = mulhu(a, b);
+                break;
+            case Op::div:
+                x[rd] = divide(a, b);
+                break;
+            case Op::divu:
+                x[rd] = b == 0 ? ~u64{0} : a / b;
+                break;
+            case Op::rem:
+                x[rd] = remainder(a, b);
+                break;
+            case Op::remu:
+                x[rd] = b == 0 ? a : a % b;
+                break;
+            case Op::mulw:
+                x[rd] = sext32(a * b);
+                break;
+            case Op::divw:
+                x[rd] = divide_word(a, b);
+                break;
+            case Op::divuw:
+                x[rd] = divide_word_unsigned(a, b);
+                break;
+            case Op::remw:
+                x[rd] = remainder_word(a, b);
+                break;
+            case Op::remuw:
+                x[rd] = remainder_word_unsigned(a, b);
+                break;
+
+            // Zimop: a may-be-operation writes zero to rd.
+            case Op::mop_r:
+            case Op::mop_rr:
+                x[rd] = 0;
+                break;
+
+            // Zicond
+            case Op::czero_eqz:
+                x[rd] = b == 0 ? 0 : a;
+                break;
+            case Op::czero_nez:
+                x[rd] = b != 0 ? 0 : a;
+                break;
+
+            // Zba
+            case Op::sh1add:
+                x[rd] = (a << 1) + b;
+                break;
+            case Op::sh2add:
+                x[rd] = (a << 2) + b;
+                break;
+            case Op::sh3add:
+                x[rd] = (a << 3) + b;
+                break;
+            case Op::add_uw:
+                x[rd] = low32(a) + b;
+                break;
+            case Op::sh1add_uw:
+                x[rd] = (static_cast<u64>(low32(a)) << 1) + b;
+                break;
+            case Op::sh2add_uw:
+                x[rd] = (static_cast<u64>(low32(a)) << 2) + b;
+                break;
+            case Op::sh3add_uw:
+                x[rd] = (static_cast<u64>(low32(a)) << 3) + b;
+                break;
+            case Op::slli_uw:
+                x[rd] = static_cast<u64>(low32(a)) << shamt_of(insn);
+                break;
+
+            // Zbb
+            case Op::andn:
+                x[rd] = a & ~b;
+                break;
+            case Op::orn:
+                x[rd] = a | ~b;
+                break;
+            case Op::xnor:
+                x[rd] = ~(a ^ b);
+                break;
+            case Op::clz:
+                x[rd] = count(std::countl_zero(a));
+                break;
+            case Op::ctz:
+                x[rd] = count(std::countr_zero(a));
+                break;
+            case Op::cpop:
+                x[rd] = count(std::popcount(a));
+                break;
+            case Op::clzw:
+                x[rd] = count(std::countl_zero(low32(a)));
+                break;
+            case Op::ctzw:
+                x[rd] = count(std::countr_zero(low32(a)));
+                break;
+            case Op::cpopw:
+                x[rd] = count(std::popcount(low32(a)));
+                break;
+            case Op::min:
+                x[rd] = s64(a) < s64(b) ? a : b;
+                break;
+            case Op::minu:
+                x[rd] = a < b ? a : b;
+                break;
+            case Op::max:
+                x[rd] = s64(a) > s64(b) ? a : b;
+                break;
+            case Op::maxu:
+                x[rd] = a > b ? a : b;
+                break;
+            case Op::sext_b:
+                x[rd] = sext(a, 8);
+                break;
+            case Op::sext_h:
+                x[rd] = sext(a, 16);
+                break;
+            case Op::rol:
+                x[rd] = std::rotl(a, static_cast<int>(b & 63));
+                break;
+            case Op::ror:
+                x[rd] = std::rotr(a, static_cast<int>(b & 63));
+                break;
+            case Op::rori:
+                x[rd] = std::rotr(a, static_cast<int>(shamt_of(insn)));
+                break;
+            case Op::rolw:
+                x[rd] = sext32(std::rotl(low32(a), static_cast<int>(b & 31)));
+                break;
+            case Op::rorw:
+                x[rd] = sext32(std::rotr(low32(a), static_cast<int>(b & 31)));
+                break;
+            case Op::roriw:
+                x[rd] = sext32(std::rotr(low32(a), static_cast<int>(rs2_of(insn))));
+                break;
+            case Op::rev8:
+                x[rd] = reverse_bytes(a);
+                break;
+
+            // Zbs
+            case Op::bclr:
+                x[rd] = a & ~(u64{1} << (b & 63));
+                break;
+            case Op::bclri:
+                x[rd] = a & ~(u64{1} << shamt_of(insn));
+                break;
+            case Op::bext:
+                x[rd] = (a >> (b & 63)) & 1;
+                break;
+            case Op::bexti:
+                x[rd] = (a >> shamt_of(insn)) & 1;
+                break;
+            case Op::binv:
+                x[rd] = a ^ (u64{1} << (b & 63));
+                break;
+            case Op::binvi:
+                x[rd] = a ^ (u64{1} << shamt_of(insn));
+                break;
+            case Op::bset:
+                x[rd] = a | (u64{1} << (b & 63));
+                break;
+            case Op::bseti:
+                x[rd] = a | (u64{1} << shamt_of(insn));
+                break;
+
+            // Zbkb
+            case Op::pack:
+                x[rd] = (b << 32) | low32(a);
+                break;
+            case Op::packh:
+                x[rd] = ((b & 0xff) << 8) | (a & 0xff);
+                break;
+            case Op::packw: // of which zext.h is the case rs2 = x0
+                x[rd] = sext32(((b & 0xffff) << 16) | (a & 0xffff));
+                break;
+
+#define MYM_FAST_LOAD(name, type, is_signed)                                                       \
+    case Op::name: {                                                                               \
+        type value{};                                                                              \
+        if (!load_fast<type>(a + imm_i(insn), value)) [[unlikely]] {                               \
+            access_size = sizeof(type);                                                            \
+            load_is_signed = is_signed;                                                            \
+            goto slow_load;                                                                        \
+        }                                                                                          \
+        x[rd] = loaded(value, is_signed);                                                          \
+        break;                                                                                     \
+    }
+                MYM_LOADS(MYM_FAST_LOAD)
+#undef MYM_FAST_LOAD
+#define MYM_FAST_STORE(name, type)                                                                 \
+    case Op::name:                                                                                 \
+        if (!store_fast<type>(a + imm_s(insn), static_cast<type>(b))) [[unlikely]] {               \
+            access_size = sizeof(type);                                                            \
+            goto slow_store;                                                                       \
+        }                                                                                          \
+        break;
+                MYM_STORES(MYM_FAST_STORE)
+#undef MYM_FAST_STORE
+#define MYM_FAST_FP_LOAD(name, type, box)                                                          \
+    case Op::name: {                                                                               \
+        type value{};                                                                              \
+        if (!fp_enabled() || !load_fast<type>(a + imm_i(insn), value)) [[unlikely]] {              \
+            goto slow;                                                                             \
+        }                                                                                          \
+        f[rd] = box(value);                                                                        \
+        set_fp_dirty();                                                                            \
+        break;                                                                                     \
+    }
+                MYM_FP_LOADS(MYM_FAST_FP_LOAD)
+#undef MYM_FAST_FP_LOAD
+#define MYM_FAST_FP_STORE(name, type)                                                              \
+    case Op::name:                                                                                 \
+        if (!fp_enabled() ||                                                                       \
+            !store_fast<type>(a + imm_s(insn), static_cast<type>(f[rs2_of(insn)]))) [[unlikely]] { \
+            goto slow;                                                                             \
+        }                                                                                          \
+        break;
+                MYM_FP_STORES(MYM_FAST_FP_STORE)
+#undef MYM_FAST_FP_STORE
+
+#define MYM_FP_CASE(name, format, mask, match) case Op::name:
+                MYM_FP_OPS(MYM_FP_CASE)
+#undef MYM_FP_CASE
+                execute_fp(op, insn, next);
+                at = pc;
+                now = clock;
+                continue;
+
+            // Computation that would crowd the loop's registers.
+            case Op::clmul:
+            case Op::clmulr:
+            case Op::clmulh:
+            case Op::xperm4:
+            case Op::xperm8:
+            case Op::aes64es:
+            case Op::aes64esm:
+            case Op::aes64ds:
+            case Op::aes64dsm:
+            case Op::aes64ks2:
+            case Op::aes64im:
+            case Op::aes64ks1i:
+            case Op::sha256sum0:
+            case Op::sha256sum1:
+            case Op::sha256sig0:
+            case Op::sha256sig1:
+            case Op::sha512sum0:
+            case Op::sha512sum1:
+            case Op::sha512sig0:
+            case Op::sha512sig1:
+            case Op::brev8:
+            case Op::orc_b:
+
+            case Op::illegal:
+            case Op::count:
+            case Op::ecall:
+            case Op::ebreak:
+            case Op::mret:
+            case Op::sret:
+            case Op::wfi:
+            case Op::sfence_vma:
+            case Op::wrs_nto:
+            case Op::wrs_sto:
+            case Op::csrrw:
+            case Op::csrrs:
+            case Op::csrrc:
+            case Op::csrrwi:
+            case Op::csrrsi:
+            case Op::csrrci:
+            case Op::cbo_inval:
+            case Op::cbo_clean:
+            case Op::cbo_flush:
+            case Op::cbo_zero:
+#define MYM_ATOMIC_CASE(name)                                                                      \
+    case Op::name##_w:                                                                             \
+    case Op::name##_d:
+                MYM_ATOMICS(MYM_ATOMIC_CASE)
+#undef MYM_ATOMIC_CASE
+                goto slow;
             }
         }
 
         // Retire (IMP-SEAM-004).
         x[0] = 0;
-        pc = next;
-        ++clock;
+        pc = at = next;
+        clock = ++now;
         continue;
 
-    illegal:
-        trap_cause = cause::illegal_instruction;
-        trap_value = raw;
-        goto trap;
-    fault:
-        trap_cause = fault_cause_;
-        trap_value = fault_address_;
-    trap:
-        x[0] = 0;
-        take_trap(trap_cause, trap_value);
+    slow_load:
+        load_slowly(insn, access_size, load_is_signed, next);
+        at = pc;
+        now = clock;
+        continue;
+    slow_store:
+        store_slowly(insn, access_size, next);
+        at = pc;
+        now = clock;
+        continue;
+    slow:
+        execute_slow(op, insn, next);
+        at = pc;
+        now = clock;
     }
 }
 
-#undef MYM_LOAD
-#undef MYM_STORE
+/// Executes the load at pc of `size` bytes into an integer register, by the
+/// slow path, and retires it or takes its trap.
+void Hart::load_slowly(u32 insn, unsigned size, bool is_signed, u64 next) {
+    u64 value = 0;
+    if (!load_slow(x[rs1_of(insn)] + imm_i(insn), size, value)) {
+        raise(fault_cause_, fault_address_);
+        return;
+    }
+    x[rd_of(insn)] = is_signed ? sext(value, 8 * size) : low_bytes(value, size);
+    // Retire (IMP-SEAM-004).
+    x[0] = 0;
+    pc = next;
+    ++clock;
+}
 
-/// Executes a privileged instruction of the SYSTEM opcode other than ecall
-/// and ebreak. Returns false if it is illegal, which includes not being
-/// allowed in the current privilege mode.
-bool Hart::execute_system(u32 insn, u64& next) {
+/// The same for a store from an integer register.
+void Hart::store_slowly(u32 insn, unsigned size, u64 next) {
+    if (!store_slow(x[rs1_of(insn)] + imm_s(insn), size, low_bytes(x[rs2_of(insn)], size))) {
+        raise(fault_cause_, fault_address_);
+        return;
+    }
+    pc = next;
+    ++clock;
+}
+
+/// Takes a trap from the instruction at pc, which retires nothing.
+void Hart::raise(u64 trap_cause, u64 trap_value) noexcept {
+    x[0] = 0;
+    take_trap(trap_cause, trap_value);
+}
+
+/// Takes the illegal-instruction trap from the instruction at pc. mtval is
+/// the instruction as it is in memory, which is fetched again for the
+/// purpose: the loop does not carry it about for a trap that seldom comes.
+void Hart::raise_illegal() noexcept {
+    u32 bits = 0;
+    peek_instruction(bits);
+    raise(cause::illegal_instruction, (bits & 3) == 3 ? bits : bits & 0xffff);
+}
+
+// The body of an AMO for both widths: `memory` is what the word holds and
+// `source` is rs2.
+#define MYM_AMO(name, expression)                                                                  \
+    case Op::name##_w:                                                                             \
+        if (!atomic_update<u32>(rd, a, b,                                                          \
+                                []([[maybe_unused]] u32 memory, u32 source) noexcept -> u32 {      \
+                                    return expression;                                             \
+                                })) {                                                              \
+            goto fault;                                                                            \
+        }                                                                                          \
+        break;                                                                                     \
+    case Op::name##_d:                                                                             \
+        if (!atomic_update<u64>(rd, a, b,                                                          \
+                                []([[maybe_unused]] u64 memory, u64 source) noexcept -> u64 {      \
+                                    return expression;                                             \
+                                })) {                                                              \
+            goto fault;                                                                            \
+        }                                                                                          \
+        break
+
+/// Executes the instruction at pc, already fetched and classified, that the
+/// loop in run() does not execute itself, and retires it or takes its trap.
+/// `next` is the address after it.
+void Hart::execute_slow(Op op, u32 insn, u64 next) {
+    const u64 at = pc;
+    const u32 rd = rd_of(insn);
+    const u32 rs1 = rs1_of(insn);
+    const u32 rs2 = rs2_of(insn);
+    const u64 a = x[rs1];
+    const u64 b = x[rs2];
+    u64 trap_cause = 0;
+    u64 trap_value = 0;
+
+    switch (op) {
+    case Op::ecall:
+        trap_cause = cause::user_ecall + privilege;
+        trap_value = 0;
+        goto trap;
+    case Op::ebreak: // BEH-ARCH-006
+        trap_cause = cause::breakpoint;
+        trap_value = at;
+        goto trap;
+
+    case Op::mret:
+    case Op::sret:
+    case Op::wfi:
+    case Op::sfence_vma:
+    case Op::wrs_nto:
+    case Op::wrs_sto:
+        if (!execute_system(op, next)) {
+            goto illegal;
+        }
+        break;
+
+    // Zicsr. The immediate forms have their operand in the rs1 field, and
+    // the set and clear forms write only if it is not zero.
+    case Op::csrrw:
+        if (!execute_csr(rd, csr_of(insn), CsrWrite::replace, a, true)) {
+            goto illegal;
+        }
+        break;
+    case Op::csrrs:
+        if (!execute_csr(rd, csr_of(insn), CsrWrite::set, a, rs1 != 0)) {
+            goto illegal;
+        }
+        break;
+    case Op::csrrc:
+        if (!execute_csr(rd, csr_of(insn), CsrWrite::clear, a, rs1 != 0)) {
+            goto illegal;
+        }
+        break;
+    case Op::csrrwi:
+        if (!execute_csr(rd, csr_of(insn), CsrWrite::replace, rs1, true)) {
+            goto illegal;
+        }
+        break;
+    case Op::csrrsi:
+        if (!execute_csr(rd, csr_of(insn), CsrWrite::set, rs1, rs1 != 0)) {
+            goto illegal;
+        }
+        break;
+    case Op::csrrci:
+        if (!execute_csr(rd, csr_of(insn), CsrWrite::clear, rs1, rs1 != 0)) {
+            goto illegal;
+        }
+        break;
+
+    // A
+    case Op::lr_w:
+        if (!load_reserved<u32>(rd, a)) {
+            goto fault;
+        }
+        break;
+    case Op::lr_d:
+        if (!load_reserved<u64>(rd, a)) {
+            goto fault;
+        }
+        break;
+    case Op::sc_w:
+        if (!store_conditional<u32>(rd, a, b)) {
+            goto fault;
+        }
+        break;
+    case Op::sc_d:
+        if (!store_conditional<u64>(rd, a, b)) {
+            goto fault;
+        }
+        break;
+        MYM_AMO(amoswap, source);
+        MYM_AMO(amoadd, memory + source);
+        MYM_AMO(amoxor, memory ^ source);
+        MYM_AMO(amoand, memory & source);
+        MYM_AMO(amoor, memory | source);
+        MYM_AMO(amomin, as_signed(memory) < as_signed(source) ? memory : source);
+        MYM_AMO(amomax, as_signed(memory) > as_signed(source) ? memory : source);
+        MYM_AMO(amominu, memory < source ? memory : source);
+        MYM_AMO(amomaxu, memory > source ? memory : source);
+
+    // Zicbom and Zicboz. There is no cache: the management instructions only
+    // check that they are allowed.
+    case Op::cbo_inval:
+        if (!envcfg_allows(envcfg::cbie)) {
+            goto illegal;
+        }
+        if (!probe_block(a)) {
+            goto fault;
+        }
+        break;
+    case Op::cbo_clean:
+    case Op::cbo_flush:
+        if (!envcfg_allows(envcfg::cbcfe)) {
+            goto illegal;
+        }
+        if (!probe_block(a)) {
+            goto fault;
+        }
+        break;
+    case Op::cbo_zero:
+        if (!envcfg_allows(envcfg::cbze)) {
+            goto illegal;
+        }
+        if (!zero_block(a)) {
+            goto fault;
+        }
+        break;
+
+    // Carry-less multiplication, permutation and the scalar cryptography
+    // instructions (Zbc, Zbkb, Zbkx, Zknd, Zkne, Zknh), and orc.b.
+    case Op::clmul:
+        x[rd] = clmul(a, b);
+        break;
+    case Op::clmulr:
+        x[rd] = clmulr(a, b);
+        break;
+    case Op::clmulh:
+        x[rd] = clmulh(a, b);
+        break;
+    case Op::xperm4:
+        x[rd] = crypto::permute(a, b, 4);
+        break;
+    case Op::xperm8:
+        x[rd] = crypto::permute(a, b, 8);
+        break;
+    case Op::aes64es:
+        x[rd] = crypto::aes64es(a, b);
+        break;
+    case Op::aes64esm:
+        x[rd] = crypto::aes64esm(a, b);
+        break;
+    case Op::aes64ds:
+        x[rd] = crypto::aes64ds(a, b);
+        break;
+    case Op::aes64dsm:
+        x[rd] = crypto::aes64dsm(a, b);
+        break;
+    case Op::aes64ks2:
+        x[rd] = crypto::aes64ks2(a, b);
+        break;
+    case Op::aes64im:
+        x[rd] = crypto::aes64im(a);
+        break;
+    case Op::aes64ks1i: // the round number is the low four bits of the rs2 field
+        x[rd] = crypto::aes64ks1i(a, rs2 & 15);
+        break;
+    case Op::sha256sum0:
+        x[rd] = crypto::sha256sum0(a);
+        break;
+    case Op::sha256sum1:
+        x[rd] = crypto::sha256sum1(a);
+        break;
+    case Op::sha256sig0:
+        x[rd] = crypto::sha256sig0(a);
+        break;
+    case Op::sha256sig1:
+        x[rd] = crypto::sha256sig1(a);
+        break;
+    case Op::sha512sum0:
+        x[rd] = crypto::sha512sum0(a);
+        break;
+    case Op::sha512sum1:
+        x[rd] = crypto::sha512sum1(a);
+        break;
+    case Op::sha512sig0:
+        x[rd] = crypto::sha512sig0(a);
+        break;
+    case Op::sha512sig1:
+        x[rd] = crypto::sha512sig1(a);
+        break;
+    case Op::brev8:
+        x[rd] = crypto::reverse_bits_in_bytes(a);
+        break;
+    case Op::orc_b:
+        x[rd] = or_combine_bytes(a);
+        break;
+
+        // The floating-point loads and stores that the loop could not make
+        // directly.
+#define MYM_SLOW_FP_LOAD(name, type, box)                                                          \
+    case Op::name: {                                                                               \
+        u64 value = 0;                                                                             \
+        if (!fp_enabled()) {                                                                       \
+            goto illegal;                                                                          \
+        }                                                                                          \
+        if (!load_slow(a + imm_i(insn), sizeof(type), value)) {                                    \
+            goto fault;                                                                            \
+        }                                                                                          \
+        f[rd] = box(static_cast<type>(value));                                                     \
+        set_fp_dirty();                                                                            \
+        break;                                                                                     \
+    }
+        MYM_FP_LOADS(MYM_SLOW_FP_LOAD)
+#undef MYM_SLOW_FP_LOAD
+#define MYM_SLOW_FP_STORE(name, type)                                                              \
+    case Op::name:                                                                                 \
+        if (!fp_enabled()) {                                                                       \
+            goto illegal;                                                                          \
+        }                                                                                          \
+        if (!store_slow(a + imm_s(insn), sizeof(type), static_cast<type>(f[rs2]))) {               \
+            goto fault;                                                                            \
+        }                                                                                          \
+        break;
+        MYM_FP_STORES(MYM_SLOW_FP_STORE)
+#undef MYM_SLOW_FP_STORE
+
+    default: // Op::illegal; nothing else is sent here
+        goto illegal;
+    }
+
+    // Retire (IMP-SEAM-004).
+    x[0] = 0;
+    pc = next;
+    ++clock;
+    return;
+
+illegal:
+    raise_illegal();
+    return;
+fault:
+    trap_cause = fault_cause_;
+    trap_value = fault_address_;
+trap:
+    raise(trap_cause, trap_value);
+}
+
+#undef MYM_AMO
+#undef MYM_ATOMICS
+#undef MYM_LOADS
+#undef MYM_STORES
+#undef MYM_FP_LOADS
+#undef MYM_FP_STORES
+
+// --- Atomics (A) --------------------------------------------------------------
+
+/// The RAM an atomic instruction works on, or null with the fault recorded.
+/// Atomics work on RAM only: devices do not support them.
+template <typename T>
+T* Hart::atomic_target(u64 address, Access access, u64& physical) {
+    if ((address & (sizeof(T) - 1)) != 0) {
+        fault_cause_ = access == Access::read ? cause::load_misaligned : cause::store_misaligned;
+        fault_address_ = address;
+        return nullptr;
+    }
+    return reinterpret_cast<T*>(ram_for(address, sizeof(T), access, physical));
+}
+
+template <typename T>
+bool Hart::load_reserved(u32 rd, u64 address) {
+    u64 physical = 0;
+    const T* const memory = atomic_target<T>(address, Access::read, physical);
+    if (memory == nullptr) {
+        return false;
+    }
+    const T value = host::atomic_load(memory);
+    reservation_valid = true;
+    reservation_size = sizeof(T);
+    reservation_address = physical;
+    reservation_value = value;
+    x[rd] = sign_extended(value);
+    return true;
+}
+
+/// A compare-and-swap against the value the load-reserved read (ADR-0004).
+/// It needs write access whether or not it goes on to store.
+template <typename T>
+bool Hart::store_conditional(u32 rd, u64 address, u64 source) {
+    u64 physical = 0;
+    T* const memory = atomic_target<T>(address, Access::write, physical);
+    if (memory == nullptr) {
+        return false;
+    }
+    const T value = static_cast<T>(source);
+    bool stored =
+        reservation_valid && reservation_address == physical && reservation_size == sizeof(T);
+    if (stored) {
+        T expected = static_cast<T>(reservation_value);
+        stored = host::compare_exchange(memory, expected, value);
+    }
+    reservation_valid = false;
+    x[rd] = stored ? 0 : 1;
+    if (stored && store_logging_) [[unlikely]] {
+        logged_stores_.push_back(LoggedStore{address, value, sizeof(T)});
+    }
+    return true;
+}
+
+/// An AMO: replaces the value in memory with update(memory, source) and
+/// leaves the old value in rd.
+template <typename T, typename Update>
+bool Hart::atomic_update(u32 rd, u64 address, u64 source, Update update) {
+    u64 physical = 0;
+    T* const memory = atomic_target<T>(address, Access::write, physical);
+    if (memory == nullptr) {
+        return false;
+    }
+    T old = host::atomic_load(memory);
+    T updated = update(old, static_cast<T>(source));
+    while (!host::compare_exchange(memory, old, updated)) {
+        updated = update(old, static_cast<T>(source));
+    }
+    x[rd] = sign_extended(old);
+    if (store_logging_) [[unlikely]] {
+        logged_stores_.push_back(LoggedStore{address, updated, sizeof(T)});
+    }
+    return true;
+}
+
+// --- Zicsr and the privileged instructions ------------------------------------
+
+/// Executes a CSR instruction: reads the CSR into rd and, if `writes`,
+/// changes it with `operand`. Returns false if the instruction is illegal:
+/// the CSR does not exist, or may not be accessed that way now.
+bool Hart::execute_csr(u32 rd, u32 address, CsrWrite write, u64 operand, bool writes) {
+    u64 old = 0;
+    if (!csr_permitted(address) || !csr_read(address, old)) {
+        return false;
+    }
+    if (writes) {
+        // Setting or clearing bits of mip works on the bit software wrote
+        // for the supervisor external interrupt, not on the level of the
+        // line that is ORed into it.
+        const u64 base =
+            address == csr::mip ? (old & ~interrupt::sei) | (mip & interrupt::sei) : old;
+        const u64 updated = write == CsrWrite::replace ? operand
+                            : write == CsrWrite::set   ? base | operand
+                                                       : base & ~operand;
+        if (!csr_write(address, updated, true)) {
+            return false;
+        }
+    }
+    x[rd] = old;
+    return true;
+}
+
+/// Executes a privileged instruction. Returns false if it is illegal, which
+/// is to say not allowed in the current privilege mode.
+bool Hart::execute_system(Op op, u64& next) {
     const bool below_machine = privilege != privilege::machine;
     const bool in_supervisor = privilege == privilege::supervisor;
-    switch (insn) {
-    case 0x3020'0073: { // mret
+    switch (op) {
+    case Op::mret: {
         if (below_machine) {
             return false;
         }
@@ -1141,7 +1248,7 @@ bool Hart::execute_system(u32 insn, u64& next) {
         end_burst();
         return true;
     }
-    case 0x1020'0073: { // sret
+    case Op::sret: {
         if (privilege == privilege::user || (in_supervisor && (mstatus & mstatus::tsr) != 0)) {
             return false;
         }
@@ -1158,281 +1265,336 @@ bool Hart::execute_system(u32 insn, u64& next) {
         end_burst();
         return true;
     }
-    case 0x1050'0073: // wfi
+    case Op::wfi:
         if (privilege == privilege::user || (in_supervisor && (mstatus & mstatus::tw) != 0)) {
             return false;
         }
         waiting = true;
         end_burst();
         return true;
-    case 0x00d0'0073: // wrs.nto (Zawrs): a wait that is allowed to end at once
+    case Op::wrs_nto: // Zawrs: a wait that is allowed to end at once
         return !(below_machine && (mstatus & mstatus::tw) != 0);
-    case 0x01d0'0073: // wrs.sto
+    case Op::wrs_sto:
         return true;
-    default:
-        break;
-    }
-    if ((insn & 0xfe00'7fffu) == 0x1200'0073u) { // sfence.vma
+    case Op::sfence_vma:
         if (privilege == privilege::user || (in_supervisor && (mstatus & mstatus::tvm) != 0)) {
             return false;
         }
         flush_tlb();
         return true;
-    }
-    return false;
-}
-
-/// Executes a fused multiply-add. Returns false if the instruction is illegal.
-bool Hart::execute_fp_fused(u32 insn) {
-    const u32 format = (insn >> 25) & 3;
-    if (!fp_enabled() || format > 1 || !begin_rounding(funct3_of(insn))) {
+    default:
         return false;
     }
-    const u32 operation = (insn >> 2) & 3;
-    const u64 a = f[rs1_of(insn)];
-    const u64 b = f[rs2_of(insn)];
-    const u64 c = f[insn >> 27];
-    u32 flags = 0;
-    if (format == 0) {
-        f[rd_of(insn)] =
-            fp::box(fused<u32>(operation, fp::unbox(a), fp::unbox(b), fp::unbox(c), flags));
-    } else {
-        f[rd_of(insn)] = fused<u64>(operation, a, b, c, flags);
-    }
-    end_rounding();
-    fflags |= flags;
-    set_fp_dirty();
-    return true;
 }
 
-/// Executes an OP-FP instruction. Returns false if it is illegal.
-bool Hart::execute_fp(u32 insn) {
+// --- Floating point -----------------------------------------------------------
+
+// An instruction of F and the same instruction of D: the body is written
+// once, for a register format `Bits` that is u32 or u64.
+#define MYM_FP_BOTH(name, ...)                                                                     \
+    case Op::name##_s: {                                                                           \
+        using Bits [[maybe_unused]] = u32;                                                         \
+        __VA_ARGS__                                                                                \
+    } break;                                                                                       \
+    case Op::name##_d: {                                                                           \
+        using Bits [[maybe_unused]] = u64;                                                         \
+        __VA_ARGS__                                                                                \
+    } break
+
+/// Executes the floating-point instruction at pc, which is not a load or a
+/// store, and retires it, or takes the trap if it is illegal: floating point
+/// is switched off, or the dynamic rounding mode is not one. `next` is the
+/// address after it.
+void Hart::execute_fp(Op op, u32 insn, u64 next) {
+    if (!fp_enabled()) {
+        raise_illegal();
+        return;
+    }
     const u32 rd = rd_of(insn);
     const u32 rs1 = rs1_of(insn);
-    const u32 rs2 = rs2_of(insn);
     const u32 rm = funct3_of(insn);
-    const u32 funct7 = insn >> 25;
-    const bool is_double = (funct7 & 1) != 0;
-    if (!fp_enabled() || (funct7 & 3) == 3) {
-        return false;
-    }
-    if ((funct7 & 3) == 2) {
-        return execute_fp_half(insn);
-    }
     const unsigned effective_rm = rm == fp::rounding::dynamic ? frm : rm;
+    const bool rounds = effective_rm <= fp::rounding::nearest_max_magnitude;
     const u64 a = f[rs1];
-    const u64 b = f[rs2];
+    const u64 b = f[rs2_of(insn)];
+    const u64 c = f[rs3_of(insn)];
     u32 flags = 0;
     bool wrote_fp_register = true;
 
-    switch (funct7 >> 2) {
-    case 0x00: // fadd
-    case 0x01: // fsub
-    case 0x02: // fmul
-    case 0x03: // fdiv
-        if (!begin_rounding(rm)) {
-            return false;
-        }
-        f[rd] = is_double ? arithmetic<u64>(funct7 >> 2, a, b)
-                          : fp::box(arithmetic<u32>(funct7 >> 2, fp::unbox(a), fp::unbox(b)));
-        end_rounding();
-        break;
-
-    case 0x0b: // fsqrt
-        if (rs2 != 0 || !begin_rounding(rm)) {
-            return false;
-        }
-        f[rd] = is_double ? fp::result(std::sqrt(fp::value(a)))
-                          : fp::box(fp::result(std::sqrt(fp::value(fp::unbox(a)))));
-        end_rounding();
-        // Not every host's library raises this for a signalling NaN.
-        if (is_double ? fp::is_signalling(a) : fp::is_signalling(fp::unbox(a))) {
-            fflags |= fp::flag::invalid;
-        }
-        break;
-
-    case 0x04: // fsgnj, fsgnjn, fsgnjx
-        if (rm > 2) {
-            return false;
-        }
-        f[rd] = is_double ? inject_sign<u64>(rm, a, b)
-                          : fp::box(inject_sign<u32>(rm, fp::unbox(a), fp::unbox(b)));
-        break;
-
-    case 0x05: // fmin, fmax, and fminm, fmaxm (Zfa)
-        if (rm > 3) {
-            return false;
-        }
-        if (rm < 2) {
-            f[rd] = is_double
-                        ? fp::min_max<u64>(a, b, rm == 1, flags)
-                        : fp::box(fp::min_max<u32>(fp::unbox(a), fp::unbox(b), rm == 1, flags));
-        } else {
-            f[rd] = is_double
-                        ? fp::min_max_nan<u64>(a, b, rm == 3, flags)
-                        : fp::box(fp::min_max_nan<u32>(fp::unbox(a), fp::unbox(b), rm == 3, flags));
-        }
-        break;
-
-    case 0x08:
-        if (rs2 == 4 || rs2 == 5) { // fround, froundnx (Zfa)
-            if (effective_rm > fp::rounding::nearest_max_magnitude) {
-                return false;
+    switch (op) {
+        // The fused operations are numbered as fused() numbers them.
+        MYM_FP_BOTH(fmadd, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
             }
-            f[rd] = is_double ? fp::round_to_integer<u64>(a, effective_rm, rs2 == 5, flags)
-                              : fp::box(fp::round_to_integer<u32>(fp::unbox(a), effective_rm,
-                                                                  rs2 == 5, flags));
-        } else if (rs2 == 2) { // fcvt.s.h, fcvt.d.h (Zfhmin): exact
-            if (effective_rm > fp::rounding::nearest_max_magnitude) {
-                return false;
-            }
-            const u64 wide = fp::widen16(fp::unbox16(a), flags);
-            f[rd] = is_double ? wide : fp::box(fp::result(static_cast<float>(fp::value(wide))));
-        } else { // fcvt.s.d, fcvt.d.s
-            if (rs2 != (is_double ? 0u : 1u) || !begin_rounding(rm)) {
-                return false;
-            }
-            f[rd] = is_double ? fp::result(static_cast<double>(fp::value(fp::unbox(a))))
-                              : fp::box(fp::result(static_cast<float>(fp::value(a))));
+            f[rd] = reg(fused<Bits>(0, as<Bits>(a), as<Bits>(b), as<Bits>(c), flags));
             end_rounding();
-        }
-        break;
+        });
+        MYM_FP_BOTH(fmsub, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fused<Bits>(1, as<Bits>(a), as<Bits>(b), as<Bits>(c), flags));
+            end_rounding();
+        });
+        MYM_FP_BOTH(fnmsub, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fused<Bits>(2, as<Bits>(a), as<Bits>(b), as<Bits>(c), flags));
+            end_rounding();
+        });
+        MYM_FP_BOTH(fnmadd, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fused<Bits>(3, as<Bits>(a), as<Bits>(b), as<Bits>(c), flags));
+            end_rounding();
+        });
 
-    case 0x14: { // fle, flt, feq, and fleq, fltq (Zfa)
-        if (rm == 3 || rm > 5) {
-            return false;
-        }
-        const bool holds =
-            rm < 3
-                ? (is_double ? fp::compare<u64>(a, b, rm, flags)
-                             : fp::compare<u32>(fp::unbox(a), fp::unbox(b), rm, flags))
-                : (is_double ? fp::compare_quiet<u64>(a, b, rm - 4, flags)
-                             : fp::compare_quiet<u32>(fp::unbox(a), fp::unbox(b), rm - 4, flags));
-        x[rd] = holds ? 1 : 0;
-        wrote_fp_register = false;
-        break;
-    }
+        MYM_FP_BOTH(fadd, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fp::result(fp::value(as<Bits>(a)) + fp::value(as<Bits>(b))));
+            end_rounding();
+        });
+        MYM_FP_BOTH(fsub, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fp::result(fp::value(as<Bits>(a)) - fp::value(as<Bits>(b))));
+            end_rounding();
+        });
+        MYM_FP_BOTH(fmul, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fp::result(fp::value(as<Bits>(a)) * fp::value(as<Bits>(b))));
+            end_rounding();
+        });
+        MYM_FP_BOTH(fdiv, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fp::result(fp::value(as<Bits>(a)) / fp::value(as<Bits>(b))));
+            end_rounding();
+        });
+        MYM_FP_BOTH(fsqrt, {
+            if (!begin_rounding(rm)) {
+                goto illegal;
+            }
+            f[rd] = reg(fp::result(std::sqrt(fp::value(as<Bits>(a)))));
+            end_rounding();
+            // Not every host's library raises this for a signalling NaN.
+            if (fp::is_signalling(as<Bits>(a))) {
+                flags |= fp::flag::invalid;
+            }
+        });
 
-    case 0x18: { // fcvt.w, fcvt.wu, fcvt.l, fcvt.lu from floating point
-        if (rs2 == 8 && is_double && rm == fp::rounding::toward_zero) { // fcvtmod.w.d (Zfa)
-            x[rd] = fp::to_integer_modular(a, flags);
+        MYM_FP_BOTH(fsgnj, { f[rd] = reg(inject_sign<Bits>(0, as<Bits>(a), as<Bits>(b))); });
+        MYM_FP_BOTH(fsgnjn, { f[rd] = reg(inject_sign<Bits>(1, as<Bits>(a), as<Bits>(b))); });
+        MYM_FP_BOTH(fsgnjx, { f[rd] = reg(inject_sign<Bits>(2, as<Bits>(a), as<Bits>(b))); });
+
+        MYM_FP_BOTH(fmin,
+                    { f[rd] = reg(fp::min_max<Bits>(as<Bits>(a), as<Bits>(b), false, flags)); });
+        MYM_FP_BOTH(fmax,
+                    { f[rd] = reg(fp::min_max<Bits>(as<Bits>(a), as<Bits>(b), true, flags)); });
+        MYM_FP_BOTH(
+            fminm, { f[rd] = reg(fp::min_max_nan<Bits>(as<Bits>(a), as<Bits>(b), false, flags)); });
+        MYM_FP_BOTH(fmaxm,
+                    { f[rd] = reg(fp::min_max_nan<Bits>(as<Bits>(a), as<Bits>(b), true, flags)); });
+
+        // The comparisons are numbered as fp::compare numbers them.
+        MYM_FP_BOTH(fle, {
+            x[rd] = fp::compare<Bits>(as<Bits>(a), as<Bits>(b), 0, flags) ? 1 : 0;
             wrote_fp_register = false;
-            break;
-        }
-        if (rs2 > 3 || effective_rm > fp::rounding::nearest_max_magnitude) {
-            return false;
-        }
-        const u64 source = is_double ? a : fp::widen(fp::unbox(a));
-        x[rd] =
-            fp::to_integer(source, effective_rm, (rs2 & 1) == 0, (rs2 & 2) != 0 ? 64 : 32, flags);
+        });
+        MYM_FP_BOTH(flt, {
+            x[rd] = fp::compare<Bits>(as<Bits>(a), as<Bits>(b), 1, flags) ? 1 : 0;
+            wrote_fp_register = false;
+        });
+        MYM_FP_BOTH(feq, {
+            x[rd] = fp::compare<Bits>(as<Bits>(a), as<Bits>(b), 2, flags) ? 1 : 0;
+            wrote_fp_register = false;
+        });
+        MYM_FP_BOTH(fleq, {
+            x[rd] = fp::compare_quiet<Bits>(as<Bits>(a), as<Bits>(b), 0, flags) ? 1 : 0;
+            wrote_fp_register = false;
+        });
+        MYM_FP_BOTH(fltq, {
+            x[rd] = fp::compare_quiet<Bits>(as<Bits>(a), as<Bits>(b), 1, flags) ? 1 : 0;
+            wrote_fp_register = false;
+        });
+
+        // To an integer: done in integer arithmetic (IMP-INT-005).
+        MYM_FP_BOTH(fcvt_w, {
+            if (!rounds) {
+                goto illegal;
+            }
+            x[rd] = fp::to_integer(as_double(as<Bits>(a)), effective_rm, true, 32, flags);
+            wrote_fp_register = false;
+        });
+        MYM_FP_BOTH(fcvt_wu, {
+            if (!rounds) {
+                goto illegal;
+            }
+            x[rd] = fp::to_integer(as_double(as<Bits>(a)), effective_rm, false, 32, flags);
+            wrote_fp_register = false;
+        });
+        MYM_FP_BOTH(fcvt_l, {
+            if (!rounds) {
+                goto illegal;
+            }
+            x[rd] = fp::to_integer(as_double(as<Bits>(a)), effective_rm, true, 64, flags);
+            wrote_fp_register = false;
+        });
+        MYM_FP_BOTH(fcvt_lu, {
+            if (!rounds) {
+                goto illegal;
+            }
+            x[rd] = fp::to_integer(as_double(as<Bits>(a)), effective_rm, false, 64, flags);
+            wrote_fp_register = false;
+        });
+
+        // From an integer. The names put the format first.
+#define MYM_FP_FROM_INTEGER(name, Bits, expression)                                                \
+    case Op::name: {                                                                               \
+        if (!begin_rounding(rm)) {                                                                 \
+            goto illegal;                                                                          \
+        }                                                                                          \
+        const u64 source = x[rs1];                                                                 \
+        using Value = decltype(fp::value(Bits{})); /* NOLINT(bugprone-macro-parentheses) */        \
+        f[rd] = reg(std::bit_cast<Bits>(static_cast<Value>(expression)));                          \
+        end_rounding();                                                                            \
+    } break
+        MYM_FP_FROM_INTEGER(fcvt_s_w, u32, s32(source));
+        MYM_FP_FROM_INTEGER(fcvt_d_w, u64, s32(source));
+        MYM_FP_FROM_INTEGER(fcvt_s_wu, u32, low32(source));
+        MYM_FP_FROM_INTEGER(fcvt_d_wu, u64, low32(source));
+        MYM_FP_FROM_INTEGER(fcvt_s_l, u32, s64(source));
+        MYM_FP_FROM_INTEGER(fcvt_d_l, u64, s64(source));
+        MYM_FP_FROM_INTEGER(fcvt_s_lu, u32, source);
+        MYM_FP_FROM_INTEGER(fcvt_d_lu, u64, source);
+#undef MYM_FP_FROM_INTEGER
+
+    case Op::fmv_x_w:
+        x[rd] = sext32(a);
         wrote_fp_register = false;
         break;
-    }
+    case Op::fmv_x_d:
+        x[rd] = a;
+        wrote_fp_register = false;
+        break;
+        MYM_FP_BOTH(fclass, {
+            x[rd] = fp::classify<Bits>(as<Bits>(a));
+            wrote_fp_register = false;
+        });
+    case Op::fmv_w_x:
+        f[rd] = fp::box(low32(x[rs1]));
+        break;
+    case Op::fmv_d_x:
+        f[rd] = x[rs1];
+        break;
 
-    case 0x1a: { // fcvt from w, wu, l, lu
-        if (rs2 > 3 || !begin_rounding(rm)) {
-            return false;
+    case Op::fcvt_s_d:
+        if (!begin_rounding(rm)) {
+            goto illegal;
         }
-        const u64 source = x[rs1];
-        if (is_double) {
-            const double converted = rs2 == 0   ? static_cast<double>(s32(source))
-                                     : rs2 == 1 ? static_cast<double>(low32(source))
-                                     : rs2 == 2 ? static_cast<double>(s64(source))
-                                                : static_cast<double>(source);
-            f[rd] = std::bit_cast<u64>(converted);
-        } else {
-            const float converted = rs2 == 0   ? static_cast<float>(s32(source))
-                                    : rs2 == 1 ? static_cast<float>(low32(source))
-                                    : rs2 == 2 ? static_cast<float>(s64(source))
-                                               : static_cast<float>(source);
-            f[rd] = fp::box(std::bit_cast<u32>(converted));
-        }
+        f[rd] = fp::box(fp::result(static_cast<float>(fp::value(a))));
         end_rounding();
         break;
-    }
+    case Op::fcvt_d_s:
+        if (!begin_rounding(rm)) {
+            goto illegal;
+        }
+        f[rd] = fp::result(static_cast<double>(fp::value(fp::unbox(a))));
+        end_rounding();
+        break;
 
-    case 0x1c: // fmv.x.w, fmv.x.d, fclass
-        if (rs2 != 0 || rm > 1) {
-            return false;
-        }
-        if (rm == 0) {
-            x[rd] = is_double ? a : sext32(a);
-        } else {
-            x[rd] = is_double ? fp::classify<u64>(a) : fp::classify<u32>(fp::unbox(a));
-        }
+    // Zfa. For fli the rs1 field is the index of the constant, of which
+    // number 1 is the smallest normal number of the format.
+    case Op::fli_s:
+        f[rd] = rs1 == 1
+                    ? fp::box(0x0080'0000u)
+                    : fp::box(fp::result(static_cast<float>(fp::value(fp::load_immediate(rs1)))));
+        break;
+    case Op::fli_d:
+        f[rd] = rs1 == 1 ? 0x0010'0000'0000'0000u : fp::load_immediate(rs1);
+        break;
+        MYM_FP_BOTH(fround, {
+            if (!rounds) {
+                goto illegal;
+            }
+            f[rd] = reg(fp::round_to_integer<Bits>(as<Bits>(a), effective_rm, false, flags));
+        });
+        MYM_FP_BOTH(froundnx, {
+            if (!rounds) {
+                goto illegal;
+            }
+            f[rd] = reg(fp::round_to_integer<Bits>(as<Bits>(a), effective_rm, true, flags));
+        });
+    case Op::fcvtmod_w_d:
+        x[rd] = fp::to_integer_modular(a, flags);
         wrote_fp_register = false;
         break;
 
-    case 0x1e: // fmv.w.x, fmv.d.x, and fli (Zfa)
-        if (rs2 > 1 || rm != 0) {
-            return false;
+    // Zfhmin. Widening from half precision is exact.
+    case Op::fcvt_s_h:
+        if (!rounds) {
+            goto illegal;
         }
-        if (rs2 == 0) {
-            f[rd] = is_double ? x[rs1] : fp::box(low32(x[rs1]));
-        } else if (rs1 == 1) { // the smallest normal number of the format
-            f[rd] = is_double ? 0x0010'0000'0000'0000u : fp::box(0x0080'0000u);
-        } else {
-            const u64 constant = fp::load_immediate(rs1);
-            f[rd] =
-                is_double ? constant : fp::box(fp::result(static_cast<float>(fp::value(constant))));
+        f[rd] =
+            fp::box(fp::result(static_cast<float>(fp::value(fp::widen16(fp::unbox16(a), flags)))));
+        break;
+    case Op::fcvt_d_h:
+        if (!rounds) {
+            goto illegal;
         }
+        f[rd] = fp::widen16(fp::unbox16(a), flags);
+        break;
+    case Op::fcvt_h_s: {
+        if (!rounds) {
+            goto illegal;
+        }
+        // Widening loses whether a NaN was signalling, so say so first.
+        const u32 single = fp::unbox(a);
+        flags |= fp::is_signalling(single) ? fp::flag::invalid : 0;
+        f[rd] = fp::box16(fp::narrow16(fp::widen(single), effective_rm, flags));
+        break;
+    }
+    case Op::fcvt_h_d:
+        if (!rounds) {
+            goto illegal;
+        }
+        f[rd] = fp::box16(fp::narrow16(a, effective_rm, flags));
+        break;
+    case Op::fmv_x_h:
+        x[rd] = sext(a, 16);
+        wrote_fp_register = false;
+        break;
+    case Op::fmv_h_x:
+        f[rd] = fp::box16(static_cast<u16>(x[rs1]));
         break;
 
-    default:
-        return false;
+    default: // not a floating-point computation
+        goto illegal;
     }
 
     fflags |= flags;
     if (wrote_fp_register || flags != 0) {
         set_fp_dirty();
     }
-    return true;
+    // Retire (IMP-SEAM-004).
+    x[0] = 0;
+    pc = next;
+    ++clock;
+    return;
+
+illegal:
+    raise_illegal();
 }
 
-/// Executes an OP-FP instruction of the half-precision format, of which
-/// Zfhmin has the conversions and the moves. Returns false if it is illegal.
-bool Hart::execute_fp_half(u32 insn) {
-    const u32 rd = rd_of(insn);
-    const u32 rs1 = rs1_of(insn);
-    const u32 rs2 = rs2_of(insn);
-    const u32 rm = funct3_of(insn);
-    const unsigned effective_rm = rm == fp::rounding::dynamic ? frm : rm;
-    u32 flags = 0;
-
-    switch (insn >> 27) {
-    case 0x08: { // fcvt.h.s, fcvt.h.d
-        if (rs2 > 1 || effective_rm > fp::rounding::nearest_max_magnitude) {
-            return false;
-        }
-        const u32 single = fp::unbox(f[rs1]);
-        u64 source = f[rs1];
-        if (rs2 == 0) {
-            // Widening loses whether a NaN was signalling, so say so first.
-            flags |= fp::is_signalling(single) ? fp::flag::invalid : 0;
-            source = fp::widen(single);
-        }
-        f[rd] = fp::box16(fp::narrow16(source, effective_rm, flags));
-        break;
-    }
-    case 0x1c: // fmv.x.h
-        if (rs2 != 0 || rm != 0) {
-            return false;
-        }
-        x[rd] = sext(f[rs1], 16);
-        fflags |= flags;
-        return true;
-    case 0x1e: // fmv.h.x
-        if (rs2 != 0 || rm != 0) {
-            return false;
-        }
-        f[rd] = fp::box16(static_cast<u16>(x[rs1]));
-        break;
-    default:
-        return false;
-    }
-    fflags |= flags;
-    set_fp_dirty();
-    return true;
-}
+#undef MYM_FP_BOTH
 
 } // namespace mym

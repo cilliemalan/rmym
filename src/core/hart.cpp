@@ -203,17 +203,6 @@ void Hart::set_store_logging(bool enabled) noexcept {
     flush_tlb(); // cached pages may not be stored to directly while logging
 }
 
-bool Hart::landing_pads_enabled() const noexcept {
-    switch (privilege) {
-    case privilege::machine:
-        return (mseccfg & mseccfg_mlpe) != 0;
-    case privilege::supervisor:
-        return (menvcfg & envcfg::lpe) != 0;
-    default:
-        return (senvcfg & envcfg::lpe) != 0;
-    }
-}
-
 bool Hart::envcfg_allows(u64 field) const noexcept {
     switch (privilege) {
     case privilege::machine:
@@ -390,25 +379,6 @@ void Hart::leave_host_fp() noexcept {
     fflags |= fp::take_host_flags();
     host_fp_active_ = false;
     std::fesetenv(&saved_fp_environment_);
-}
-
-bool Hart::begin_rounding(unsigned rm) noexcept {
-    const unsigned effective = rm == fp::rounding::dynamic ? frm : rm;
-    if (effective > fp::rounding::nearest_max_magnitude) {
-        return false;
-    }
-    if (effective != frm) {
-        std::fesetround(fp::host_rounding(effective));
-        rounding_switched_ = true;
-    }
-    return true;
-}
-
-void Hart::end_rounding() noexcept {
-    if (rounding_switched_) {
-        rounding_switched_ = false;
-        std::fesetround(fp::host_rounding(frm));
-    }
 }
 
 // --- CSRs -------------------------------------------------------------------
