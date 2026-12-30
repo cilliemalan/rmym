@@ -10,6 +10,7 @@
 #include "container/tar.hpp"
 #include "container/tree.hpp"
 #include "container_fixture.hpp"
+#include "container_run.hpp"
 
 #include <gtest/gtest.h>
 
@@ -609,7 +610,7 @@ TEST(Container, RefusesNamesThatLeaveTheRoot) {
     EXPECT_FALSE(refused([](TarWriter& tar) { tar.file("a/./b//c", {}); }));
 }
 
-// INT-CTR-004: an image that would come to more than a root disk may be is
+// INT-CTR-004, IMP-CTR-005: an image that would come to more than a root disk may be is
 // refused before its files are written.
 TEST(Container, RefusesAnImageLargerThanARootDiskMayBe) {
     TarWriter tar;
@@ -625,4 +626,93 @@ TEST(Container, RefusesAnImageLargerThanARootDiskMayBe) {
     EXPECT_FALSE(directory.has("root.img.partial"));
     EXPECT_NO_THROW(flatten(layout, image, directory.path("root.img"), 300'000));
     EXPECT_TRUE(ErofsReader(directory.read("root.img")).ok());
+}
+
+// INT-CTR-007, INT-CTR-008: what the init is told to run is the image's
+// command, environment, working directory and user, with what the command
+// line gives in place of them, as records of a name and a value.
+TEST(Container, SettlesWhatAContainerRuns) {
+    const Json config = Json::parse(R"({"Entrypoint":["/bin/app","--serve"],"Cmd":["a","b c"],
+        "Env":["PATH=/bin","MODE=image","KEEP=1"],"WorkingDir":"/srv","User":"app:staff",
+        "ExposedPorts":{"80/tcp":{}},"Volumes":{"/data":{}},"StopSignal":"SIGTERM"})");
+    const auto records = [](const std::vector<char>& settings) {
+        std::vector<std::pair<std::string, std::string>> all;
+        std::size_t at = 0;
+        while (at < settings.size()) {
+            const std::string name(settings.data() + at);
+            at += name.size() + 1;
+            const std::string value(settings.data() + at);
+            at += value.size() + 1;
+            all.emplace_back(name, value);
+        }
+        return all;
+    };
+    using Records = std::vector<std::pair<std::string, std::string>>;
+    mymcli::ContainerOptions options;
+    EXPECT_EQ(records(mymcli::container_settings(options, config)), (Records{{"arg", "/bin/app"},
+                                                                             {"arg", "--serve"},
+                                                                             {"arg", "a"},
+                                                                             {"arg", "b c"},
+                                                                             {"env", "PATH=/bin"},
+                                                                             {"env", "MODE=image"},
+                                                                             {"env", "KEEP=1"},
+                                                                             {"cwd", "/srv"},
+                                                                             {"user", "app:staff"},
+                                                                             {"hostname", "mym"}}));
+
+    options.arguments = {"other", ""};
+    options.environment = {"MODE=given", "NEW=a=b", "MODE=again"};
+    options.working_directory = "/tmp";
+    options.user = "0";
+    options.volumes = {"disk.img:/data", "C:\\disks\\two.img:/more:ro"};
+    EXPECT_EQ(records(mymcli::container_settings(options, config)),
+              (Records{{"arg", "/bin/app"},
+                       {"arg", "--serve"},
+                       {"arg", "other"},
+                       {"arg", ""},
+                       {"env", "PATH=/bin"},
+                       {"env", "KEEP=1"},
+                       {"env", "NEW=a=b"},
+                       {"env", "MODE=again"},
+                       {"cwd", "/tmp"},
+                       {"user", "0"},
+                       {"hostname", "mym"},
+                       {"volume", "rw:/data"},
+                       {"volume", "ro:/more"}}));
+
+    // An entrypoint given takes the image's Cmd away with its Entrypoint.
+    mymcli::ContainerOptions entry;
+    entry.entrypoint = "/bin/sh";
+    EXPECT_EQ(records(mymcli::container_settings(entry, config))[1].first, "env");
+    entry.arguments = {"-c", "true"};
+    EXPECT_EQ(records(mymcli::container_settings(entry, config))[2],
+              (std::pair<std::string, std::string>{"arg", "true"}));
+
+    // An image that says nothing runs what it is given, from the root, as root.
+    const Json nothing = Json::parse("{}");
+    mymcli::ContainerOptions given;
+    given.arguments = {"/hello"};
+    EXPECT_EQ(records(mymcli::container_settings(given, nothing)),
+              (Records{{"arg", "/hello"}, {"hostname", "mym"}}));
+    EXPECT_EQ(records(mymcli::container_settings(given, Json::parse(R"({"Cmd":null,"Env":null})"))),
+              (Records{{"arg", "/hello"}, {"hostname", "mym"}}));
+
+    const auto refused = [&](const std::function<void(mymcli::ContainerOptions&)>& change,
+                             const Json& image) {
+        mymcli::ContainerOptions changed;
+        changed.arguments = {"/hello"};
+        change(changed);
+        return fails([&] { mymcli::container_settings(changed, image); });
+    };
+    EXPECT_TRUE(fails([&] { mymcli::container_settings({}, nothing); })) << "no command";
+    EXPECT_TRUE(refused([](auto& o) { o.environment = {"NOVALUE"}; }, nothing));
+    EXPECT_TRUE(refused([](auto& o) { o.environment = {"=x"}; }, nothing));
+    EXPECT_TRUE(refused([](auto& o) { o.working_directory = "relative"; }, nothing));
+    EXPECT_TRUE(refused([](auto& o) { o.volumes = {"only-a-file"}; }, nothing));
+    EXPECT_TRUE(refused([](auto& o) { o.volumes = {"file:relative"}; }, nothing));
+    EXPECT_TRUE(refused([](auto& o) { o.volumes = {":/path"}; }, nothing));
+    EXPECT_TRUE(refused([](auto& o) { o.volumes = {"a:/1", "b:/2", "c:/3", "d:/4"}; }, nothing));
+    EXPECT_TRUE(refused([](auto& o) { o.arguments = {std::string("a\0b", 3)}; }, nothing));
+    EXPECT_TRUE(refused([](auto&) {}, Json::parse(R"({"Env":"not a list"})")));
+    EXPECT_TRUE(refused([](auto&) {}, Json::parse(R"({"Entrypoint":[1]})")));
 }

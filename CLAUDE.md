@@ -4,7 +4,8 @@ RISC-V machine emulator in C++20. Milestones 1 to 4 of 5 are implemented: an
 RV64GC interpreter with M, S and U modes, Sv39 and PMP, its first devices, the
 C API, `mym run` and `mym serve`, a JIT, which has a backend for x86-64 hosts
 only so far, several harts, each on a host thread of its own, and snapshots.
-It boots Linux, under OpenSBI (a firmware boot) or from the kernel alone, by
+Of milestone 5 it has disks, and on them `mym run --container` runs an OCI
+container image (`src/cli/container`, `guest/container`). It boots Linux, under OpenSBI (a firmware boot) or from the kernel alone, by
 an SBI of its own (a kernel boot, `src/core/sbi.cpp`). See `README.md` for the
 layout and build presets.
 
@@ -48,7 +49,10 @@ the decoder, the interpreter's loop or the JIT, also run the benchmarks
 (`tests/guest/bench/run_benchmarks.py`, on a release build): the loop is
 measured, and must not get slower. The Linux boot test is in
 `tests/guest/linux`; run it after a change to the privileged architecture, a
-device, the SBI or how a kernel is loaded. After a change to what a hart, a
+device, the SBI or how a kernel is loaded. The container test is in
+`tests/guest/container`, on a kernel and an init that `guest/container`
+builds; run it after a change to disks, to what reads a container image or
+writes a root disk, to the init, or to `mym run`. After a change to what a hart, a
 device or the machine keeps, run the guest tests with `--digests`, which also
 snapshot and restore each machine on its way. After a change to anything the
 harts of a machine share, or to how they wait for one another, also run
@@ -158,6 +162,12 @@ wrong between harts goes wrong rarely.
 - The guest never changes a disk file (BEH-DEV-061): its writes go to the
   delta, and `Disk::commit` is the one place a disk file is written. A write
   happens whole or not at all.
+- A container run is an ordinary machine with ordinary disks: everything of
+  containers is in the command line and in the guest (`guest/container`),
+  and nothing of them in the core, the C API or the control protocol
+  (ADR-0012). The init is built with no C library, and what it and `mym`
+  agree on (the settings file, the word it says when it is ready) is said in
+  `guest/container/init.c` and `src/cli/container_run.hpp` both.
 - A failure of the host under a device is never shown to the guest
   (BEH-DEV-067): the model reports it, and the slice ends with the host
   error.

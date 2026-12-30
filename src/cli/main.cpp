@@ -3,16 +3,20 @@
 // and exits with the guest's exit code.
 #include <mym/mym.h>
 
+#include "container/common.hpp"
+#include "container_run.hpp"
 #include "host_stdio.hpp"
 #include "image.hpp"
 #include "serve.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -40,6 +44,7 @@ void print_usage(std::FILE* stream) {
     std::fputs(
         "Usage: mym run [options] <elf>...\n"
         "       mym run [options] --kernel <image>\n"
+        "       mym run [options] --container <layout> [--] [arguments]\n"
         "       mym serve\n"
         "       mym image flatten <layout> -o <file>\n"
         "       mym --help | --version\n"
@@ -78,7 +83,27 @@ void print_usage(std::FILE* stream) {
         "                                 follows before its writes fail: bytes, or with\n"
         "                                 K, M or G, in whole 4 KiB blocks (default 1G)\n"
         "  --stdin-first                  Read all of standard input before starting, so\n"
-        "                                 that a run with piped input is repeatable\n",
+        "                                 that a run with piped input is repeatable\n"
+        "\n"
+        "With --container the machine runs a container image: an OCI image layout for\n"
+        "linux/riscv64, a directory or a tar archive. Its layers become a read-only\n"
+        "disk, a kernel is booted on it, and the image's command is the one thing run,\n"
+        "with the console as its input and output. mym exits with its exit code. What\n"
+        "it writes is gone with the machine, but for what it writes to a volume.\n"
+        "  --container <layout>           Run this image. Not with an ELF, --disk, --raw\n"
+        "                                 or --entry. Arguments replace the image's Cmd\n"
+        "  --entrypoint <program>         In place of the image's Entrypoint and Cmd\n"
+        "  --env <name>=<value>           A variable of the environment, over the image's\n"
+        "  --workdir <path>               The working directory, in place of the image's\n"
+        "  --user <user>[:<group>]        Who to run as, by number or by a name the image\n"
+        "                                 knows, in place of the image's\n"
+        "  --volume <file>:<path>[:ro]    A disk file holding an ext4 file system, mounted\n"
+        "                                 at the path; up to three. What is written to it\n"
+        "                                 is kept when the command ends, unless it is :ro\n"
+        "  --no-cache                     Make the image's disk anew, and do not keep it\n"
+        "  --verbose                      Let the kernel's messages through\n"
+        "  --kernel, --initrd             The kernel and the init to boot, in place of\n"
+        "                                 those in $MYM_SHARE or share/mym beside mym\n",
         stream);
 }
 
@@ -103,6 +128,10 @@ struct Options {
     std::optional<std::string> initrd_path;
     std::optional<std::string> command_line;
     bool stdin_first = false;
+    /// A container run (INT-CLI-008), and what was made ready for it: the
+    /// initramfs with the run's settings, in place of a file's.
+    std::optional<mymcli::ContainerOptions> container;
+    std::optional<std::vector<char>> initrd_bytes;
 };
 
 std::optional<std::uint64_t> parse_number(std::string_view text) {
@@ -162,14 +191,30 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
         return std::nullopt;
     };
 
+    mymcli::ContainerOptions container;
+    bool container_options = false; // one that means nothing without --container
     for (int index = 0; index < argc; ++index) {
         const std::string_view argument = argv[index];
+        // In a container run, what follows the options is the command's:
+        // from the first word that is no option, or from `--`, to the end.
+        if (!container.layout.empty() &&
+            (argument == "--" || argument.empty() || argument[0] != '-')) {
+            for (index += argument == "--" ? 1 : 0; index < argc; ++index) {
+                container.arguments.emplace_back(argv[index]);
+            }
+            break;
+        }
         if (argument.empty() || argument[0] != '-') {
             options.elf_paths.emplace_back(argument);
             continue;
         }
         if (argument == "--stdin-first") {
             options.stdin_first = true;
+            continue;
+        }
+        if (argument == "--no-cache" || argument == "--verbose") {
+            (argument == "--verbose" ? container.verbose : container.no_cache) = true;
+            container_options = true;
             continue;
         }
         // Everything else takes a value.
@@ -242,6 +287,19 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
                 return fail("--disk-capacity needs a size, such as 64M");
             }
             disk_capacity = *size;
+        } else if (argument == "--container") {
+            if (value.empty()) {
+                return fail("--container needs an image layout");
+            }
+            container.layout = std::string(value);
+        } else if (argument == "--entrypoint" || argument == "--workdir" || argument == "--user") {
+            (argument == "--entrypoint" ? container.entrypoint
+             : argument == "--workdir"  ? container.working_directory
+                                        : container.user) = std::string(value);
+            container_options = true;
+        } else if (argument == "--env" || argument == "--volume") {
+            (argument == "--env" ? container.environment : container.volumes).emplace_back(value);
+            container_options = true;
         } else if (argument == "--raw") {
             const std::size_t separator = value.find('=');
             const auto address = separator == std::string_view::npos
@@ -255,6 +313,19 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
         } else {
             return fail("unknown option " + std::string(argument));
         }
+    }
+    if (!container.layout.empty()) {
+        // INT-CLI-008: the machine of a container run is made for it.
+        if (!options.elf_paths.empty() || !options.raw_images.empty() || options.entry ||
+            !options.disks.empty()) {
+            return fail("--container is not given with an image, --raw, --entry or --disk");
+        }
+        options.container = std::move(container);
+        return options;
+    }
+    if (container_options) {
+        return fail("--entrypoint, --env, --workdir, --user, --volume, --no-cache and --verbose "
+                    "are for a run with --container");
     }
     if (options.elf_paths.empty() && options.raw_images.empty() && !options.kernel_path) {
         return fail("run needs at least one image");
@@ -317,8 +388,54 @@ private:
     bool closed_ = false;
 };
 
+/// What the guest transmits, on its way to standard output. In a container
+/// run it is watched for the word by which the init says that it is ready
+/// for input, which is taken out of it (INT-CTR-011).
+class Output {
+public:
+    explicit Output(std::string_view marker) : marker_(marker), ready_(marker.empty()) {}
+
+    /// Whether the guest is ready to be given input.
+    bool ready() const noexcept { return ready_; }
+
+    void write(const char* bytes, std::size_t size) {
+        if (ready_) {
+            std::fwrite(bytes, 1, size, stdout);
+            return;
+        }
+        held_.append(bytes, size);
+        const std::size_t found = held_.find(marker_);
+        if (found != std::string::npos) {
+            ready_ = true;
+            held_.erase(found, marker_.size());
+            std::fwrite(held_.data(), 1, held_.size(), stdout);
+            held_.clear();
+            return;
+        }
+        // All of it goes on but an end that may be the start of the word.
+        std::size_t keep = std::min(held_.size(), marker_.size() - 1);
+        while (keep != 0 && held_.compare(held_.size() - keep, keep, marker_, 0, keep) != 0) {
+            --keep;
+        }
+        std::fwrite(held_.data(), 1, held_.size() - keep, stdout);
+        held_.erase(0, held_.size() - keep);
+    }
+
+    /// What was held back, when there is to be no more.
+    void finish() {
+        std::fwrite(held_.data(), 1, held_.size(), stdout);
+        held_.clear();
+        std::fflush(stdout);
+    }
+
+private:
+    std::string marker_;
+    bool ready_;
+    std::string held_;
+};
+
 /// Copies what the guest has transmitted to standard output.
-bool forward_output(mym_machine* machine) {
+bool forward_output(mym_machine* machine, Output& output) {
     char buffer[4096];
     for (;;) {
         std::size_t size = 0;
@@ -328,7 +445,7 @@ bool forward_output(mym_machine* machine) {
         if (size == 0) {
             break;
         }
-        std::fwrite(buffer, 1, size, stdout);
+        output.write(buffer, size);
     }
     std::fflush(stdout);
     return true;
@@ -380,7 +497,13 @@ int run_machine(mym_machine* machine, const Options& options) {
             return fail(options.kernel_path->c_str(), status);
         }
     }
-    if (options.initrd_path) {
+    if (options.initrd_bytes) {
+        const mym_status status = mym_machine_load_initrd(machine, options.initrd_bytes->data(),
+                                                          options.initrd_bytes->size());
+        if (status != MYM_OK) {
+            return fail("cannot load the initramfs", status);
+        }
+    } else if (options.initrd_path) {
         const auto bytes = read_file(*options.initrd_path);
         if (!bytes) {
             std::fprintf(stderr, "mym: cannot read %s\n", options.initrd_path->c_str());
@@ -406,12 +529,19 @@ int run_machine(mym_machine* machine, const Options& options) {
         input->start();
     }
 
+    Output output(options.container ? mymcli::container_ready : std::string_view());
+    const struct Flush {
+        Output& output;
+        ~Flush() { output.finish(); }
+    } flush{output};
     std::vector<char> incoming;
     bool wait_for_input = false;
     for (;;) {
-        // Input reaches the guest only here, between slices (BEH-TIME-006).
-        const bool more_may_come = input->take(incoming, wait_for_input);
-        if (wait_for_input && !more_may_come) {
+        // Input reaches the guest only here, between slices (BEH-TIME-006),
+        // and in a container run not before the init is ready for it.
+        const bool more_may_come =
+            !output.ready() || input->take(incoming, wait_for_input && output.ready());
+        if (wait_for_input && output.ready() && !more_may_come) {
             std::fputs("mym: the guest is idle and there is no more input\n", stderr);
             return exit_failure;
         }
@@ -429,7 +559,7 @@ int run_machine(mym_machine* machine, const Options& options) {
         if (status != MYM_OK) {
             return fail("cannot run", status);
         }
-        if (!forward_output(machine)) {
+        if (!forward_output(machine, output)) {
             return fail("cannot collect output", MYM_ERROR_INTERNAL);
         }
 
@@ -468,10 +598,45 @@ int run_machine(mym_machine* machine, const Options& options) {
 }
 
 int run(int argc, char** argv) {
-    const auto options = parse_run_options(argc, argv);
+    auto options = parse_run_options(argc, argv);
     if (!options) {
         return exit_failure;
     }
+    // A container run is a kernel boot of a machine with the image's root
+    // disk and its volumes: what it needs is found and made here, and the
+    // rest is a run like any other (INT-CTR-001).
+    std::string temporary_root_disk;
+    if (options->container) {
+        try {
+            mymcli::ContainerPlan plan = mymcli::prepare_container(
+                *options->container, options->kernel_path, options->initrd_path);
+            options->kernel_path = std::move(plan.kernel_path);
+            options->initrd_bytes = std::move(plan.initrd);
+            options->command_line =
+                plan.command_line + (options->command_line ? " " + *options->command_line : "");
+            for (mymcli::ContainerDisk& disk : plan.disks) {
+                options->disks.push_back(DiskOption{std::move(disk.path), disk.flags, 0});
+            }
+            temporary_root_disk = std::move(plan.temporary_root_disk);
+        } catch (const mymcli::container::Failure& failure) {
+            std::fprintf(stderr, "mym: %s: %s\n", options->container->layout.c_str(),
+                         failure.what());
+            return exit_failure;
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "mym: %s: %s\n", options->container->layout.c_str(), error.what());
+            return exit_failure;
+        }
+    }
+    const struct Cleanup {
+        const std::string& path;
+        ~Cleanup() {
+            if (!path.empty()) {
+                std::error_code ignored;
+                std::filesystem::remove(
+                    std::filesystem::path(std::u8string(path.begin(), path.end())), ignored);
+            }
+        }
+    } cleanup{temporary_root_disk};
     mymcli::use_binary_stdio();
 
     mym_machine_config config = options->config;

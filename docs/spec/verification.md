@@ -64,8 +64,9 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | INT-CFG-005, INT-DISK, INT-SNAP-006, 007, INT-CLI-007 | 1, 5 from milestone 5 | The disks, from outside the machine. |
 | IMP-VIO, IMP-DISK | 1, 4 from milestone 5 | |
 | INT-DISK-002 | review | A host that fails to write a file it opened for writing cannot be arranged in a test on every host. The code that reports it is a few lines of `Disk::commit`. |
-| INT-CTR, INT-CLI-008, 009 | 1, 5 from milestone 5 | Container runs are no milestone's, and are not built yet: each is tested as it is built, by the flattening in the unit tests and by the container test (VER-SYS-005). |
-| IMP-CTR | 1, 4 from milestone 5 | With them. |
+| INT-CTR, INT-CLI-008, 009 | 1, 5 | Container runs, which are no milestone's: the reading of an image and the settings of a run in the unit tests, a run itself in the container test (VER-SYS-005). |
+| IMP-CTR | 1, 4 | |
+| IMP-CTR-004 | 5 | The init is what the container test runs every image on. |
 | INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 5 | The framebuffer. |
 | INT-CFG-004 | 1, 4 | The digests of every tier policy are compared. |
 | INT-C-003 | 1 | Where the host says how many threads a process has. |
@@ -245,7 +246,14 @@ and a code cache too small for the program.
   a volume kept what was written to it. The image is an OCI image layout
   that a script in the repository assembles from a static guest program of
   ours, so that the test needs no container tooling and no registry, and is
-  the same on every host. It is not built yet.
+  the same on every host. It is `tests/guest/container`; the kernel, the
+  init and the program are built by `guest/container/build.py`, once, on
+  Linux, and every host of the scheduled run then runs the same files. It
+  also checks that what the command line gives is in place of what the
+  image says, that the image's layers are as they should be from inside the
+  guest, that what a run writes outside a volume is gone with it, that
+  input and output pass byte for byte, and that a root disk is kept and
+  used again.
 
 ## Determinism
 
@@ -325,6 +333,9 @@ runs, the boot under `auto` reaches about 200.
   Linux, macOS and Windows, on both x86-64 and AArch64 where the CI service
   offers them. A host without a JIT backend runs the interpreter-only subset.
   The hosts are Linux and Windows on both architectures, and macOS on AArch64.
+- **VER-CI-006** The kernel and the init of a container run are built by the
+  scheduled run as the Linux guest is, and the container test is run with
+  them on every supported host, beside the Linux boot.
 - **VER-CI-004** The Linux boot, the long fuzzing runs and the benchmarks run on
   a schedule, weekly, and when started by hand. The Linux boot is built once, on
   Linux, and booted on every host of VER-CI-003.

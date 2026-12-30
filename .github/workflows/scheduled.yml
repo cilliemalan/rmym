@@ -43,6 +43,37 @@ jobs:
           path: linux-out
           retention-days: 7
 
+  # Builds what a container run needs beside the image, once, on Linux: the
+  # kernel, the initramfs with the init, and the test's own program and
+  # volume (INT-CTR-006). Every host then runs the same files.
+  container-guest:
+    name: The kernel and init of a container run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the guest
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: container-out
+          key: container-guest-${{ hashFiles('guest/container/**', 'tests/guest/container/probe.c', 'tests/guest/linux/build_linux.py') }}-clang-22
+      - name: Install the guest toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y lld-22 flex bison bc
+      - name: Build the kernel and the init
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python3 guest/container/build.py --work "$RUNNER_TEMP/container-work" --out container-out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: container-guest
+          path: container-out
+          retention-days: 7
+
   # VER-FUZZ-001: each fuzzing target, for a minute, from its seeds. The
   # targets run side by side, a job each, so that the run takes as long as one
   # of them does.
@@ -105,7 +136,7 @@ jobs:
 
   linux-boot:
     name: Linux boot and benchmarks, ${{ matrix.name }}
-    needs: [linux-guest, benchmark-guests]
+    needs: [linux-guest, container-guest, benchmark-guests]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -157,6 +188,16 @@ jobs:
             $PYTHON tests/guest/linux/boot_test.py ./build/release/bin/mym linux-out \
               --mym-option=--tier --mym-option=jit
           fi
+      - uses: actions/download-artifact@v8
+        if: ${{ !cancelled() }}
+        with:
+          name: container-guest
+          path: container-out
+      # VER-SYS-005: container images, made by the test, run on the kernel
+      # and the init that were built once.
+      - name: Run container images
+        if: ${{ !cancelled() }}
+        run: $PYTHON tests/guest/container/container_test.py ./build/release/bin/mym container-out
       - uses: actions/download-artifact@v8
         if: ${{ !cancelled() }}
         with:

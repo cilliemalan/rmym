@@ -510,8 +510,7 @@ them, and each disk then checks its own file against its section.
 
 ## Container runs
 
-Built in part: a container image is read and its root disk written. The
-init, the kernel and the run itself are to come. The decision is in
+Built. The decision is in
 [ADR-0012](../adr/0012-a-container-image-is-flattened-into-a-disk.md).
 
 - **IMP-CTR-001** Reading a container image and writing a root disk is code
@@ -571,6 +570,23 @@ As built, `mymcontainer` is these, each a file or two of
   to hold.
 
 `mym image flatten` is `src/cli/image.cpp`.
+
+A container run is made ready in `src/cli/container_run.cpp`, before there
+is a machine: the image is found, what the init is to run is settled from
+the image's configuration and the command line and refused if it cannot be,
+the kernel and the initramfs are found (`src/cli/host_paths.cpp` knows where
+a host keeps things), the settings are appended to the initramfs as a cpio
+archive of one file, and the root disk is taken from the cache or made. What
+comes of that is the options of an ordinary kernel boot with ordinary disks,
+the root read-only and each volume to be committed, and from there on
+`mym run` does what it does for any machine. It holds the command's input
+back until the init's word that it is ready has come through the console.
+
+The guest's side is `guest/container`: `init.c` and the one header it is
+built with, the kernel's configuration, and `build.py`, which builds the
+kernel as the boot test's is built (it uses that test's script for the pins
+and the build) and compiles the init with the same Clang into an initramfs
+that holds nothing else. The kernel has no initramfs of its own.
 
 ## Machine process
 
@@ -765,12 +781,11 @@ The work, in order, each step with its requirements and tests:
    it. Done: stock Linux's own driver finds the disk and keeps an ext4 file
    system on it.
 5. The reader of container images and the EROFS writer, `mym image flatten`,
-   and their fuzzing target. Done. `fsck.erofs` accepts what is written; no
-   kernel has mounted one yet, which is step 7's test.
+   and their fuzzing target. Done.
 6. The init, the kernel configuration for container runs, and the script
-   that builds them.
+   that builds them. Done.
 7. `mym run --container`, with volumes and the cache, and the container
-   test.
+   test. Done: stock Linux mounts the root disks mym writes.
 
 Left for later: discard, so that a delta can shrink; a released `mym` that
 carries a kernel and an initramfs; a volume the init formats when it is

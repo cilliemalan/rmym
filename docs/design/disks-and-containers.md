@@ -90,6 +90,19 @@ Accepted with these:
 | The init gives the exit code to the power device, which it maps through `/dev/mem`, after syncing and unmounting the volumes. An entrypoint killed by a signal is 128 plus the signal's number. | Linux's own power-off always reports 0, and the SBI takes no call that Linux does not need. |
 | `mym run` goes on reporting a guest's code above 124 as 124. The C API and the control protocol carry it whole. | One rule for `mym run`. |
 
+Settled while it was built:
+
+- The console passes every byte as it is: the init sets it so, and says when
+  it has, with a word that `mym` waits for before it sends input and takes
+  out of what it prints. Otherwise input that came before the init was ready
+  went through a terminal's echo and line editing. There is no terminal for
+  an interactive program, and no way to say that input has ended.
+- `MYM_CACHE` names another directory for root disks.
+- The kernel has sockets between processes and the loopback interface, and
+  pseudo-terminals, which ordinary programs expect. It still has no network
+  device.
+- An init that cannot do its work powers off with 125.
+
 Accepted with these:
 
 - A workload that writes much needs the RAM for it.

@@ -45,7 +45,10 @@ add_executable(mymtest
     # The control protocol is part of the command-line program, which uses
     # only mym.h. It is compiled in here against the C API above.
     "${PROJECT_SOURCE_DIR}/src/cli/host_stdio.cpp"
-    "${PROJECT_SOURCE_DIR}/src/cli/serve.cpp")
+    "${PROJECT_SOURCE_DIR}/src/cli/serve.cpp"
+    # And so is what a container run is made ready by.
+    "${PROJECT_SOURCE_DIR}/src/cli/container_run.cpp"
+    "${PROJECT_SOURCE_DIR}/src/cli/host_paths.cpp")
 
 mym_configure_target(mymtest)
 

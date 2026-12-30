@@ -421,8 +421,14 @@ A frontend must assume the machine process may be compromised by its guest
   otherwise. With neither, what the guest writes is kept in the delta and is
   gone when `mym` exits. `--disk-capacity <size>` sets the write capacity of
   the disks that follow it.
-- **INT-CLI-008** `mym run --container <layout> [options] [arguments]` is a
-  container run (INT-CTR-001). It takes neither an image nor `--disk`.
+- **INT-CLI-008** `mym run --container <layout> [options] [--] [arguments]`
+  is a container run (INT-CTR-001). It takes neither an image nor `--disk`,
+  `--raw` or `--entry`. What follows the options, from the first word that
+  is no option or from `--`, is the command's arguments. `--entrypoint`,
+  `--env`, `--workdir`, `--user`, `--volume`, `--no-cache` and `--verbose`
+  are its own options, and are refused in any other run; the options that
+  size the machine (`--harts`, `--ram`, `--tier`) are as ever, and `--append`
+  adds to the kernel's command line.
 - **INT-CLI-009** `mym image flatten <layout> -o <file>` writes the **root
   disk** of a container image to the file (INT-CTR-003) and exits with status
   0, or with 125 and a message if it could not. It creates no machine.
@@ -434,8 +440,8 @@ machine is the container. Nothing here is the core's. A container image is
 turned into a disk before a machine sees it, and the rest is `mym`, a kernel
 and a small init in the guest
 ([ADR-0012](../adr/0012-a-container-image-is-flattened-into-a-disk.md)).
-So far a root disk can be made (`mym image flatten`, INT-CTR-002 to 004);
-running one is to come.
+[`guest/container`](../../guest/container/README.md) has the guest's side
+of it.
 
 - **INT-CTR-001** A container run must boot a kernel in a kernel boot, with
   the container image's **root disk** as the machine's first disk, read-only;
@@ -463,7 +469,10 @@ running one is to come.
 - **INT-CTR-005** Root disks are kept in a directory under the user's cache
   directory on each host, named by the digest of the image's manifest, and
   one that is there is used again. `--no-cache` neither reads nor writes
-  there. `mym` deletes nothing from it.
+  there. `mym` deletes nothing from it. The environment variable `MYM_CACHE`
+  names another directory to keep them in. Where there is no cache to be
+  had, a root disk is made for the run and removed after it, as with
+  `--no-cache`.
 - **INT-CTR-006** The kernel and the initramfs of a container run are files
   on the host: those `--kernel` and `--initrd` name, or else `kernel` and
   `initramfs` in the directory the environment variable `MYM_SHARE` names,
@@ -472,11 +481,16 @@ running one is to come.
   mym ships neither (BEH-BOOT-004).
 - **INT-CTR-007** The command is the image's Entrypoint followed by its Cmd.
   Arguments on the command line replace Cmd, and `--entrypoint` the
-  Entrypoint. The environment is the image's Env with each `--env
+  Entrypoint, and Cmd with it. A command with no slash in its name is looked
+  for in the directories of `PATH`. An image with no command, given none, is
+  refused before there is a machine. The environment is the image's Env with each `--env
   <name>=<value>` over it; the working directory is WorkingDir or what
   `--workdir` says; the user is User or what `--user` says, by number or by
-  a name that the image's `/etc/passwd` and `/etc/group` resolve. The
-  image's other settings (ExposedPorts, Volumes, Healthcheck, StopSignal)
+  a name that the image's `/etc/passwd` and `/etc/group` resolve, with the
+  group after a colon; a user given alone has the group `/etc/passwd` gives
+  it. `PATH` and `HOME` are set if the environment has neither, `HOME` to
+  the user's home directory. The working directory is made if it is not
+  there. The image's other settings (ExposedPorts, Volumes, Healthcheck, StopSignal)
   are ignored. A container has no network.
 - **INT-CTR-008** These settings, and the volumes, reach the guest as one
   file in a cpio archive that `mym` appends to the initramfs. The root disk
@@ -494,11 +508,18 @@ running one is to come.
   128 plus the number of the signal that killed it, whatever other processes
   remain. The code goes to the power device (BEH-DEV-001). A command that
   could not be started is 127, or 126 where it was found and could not be
-  executed.
+  executed. An init that cannot do its own work (mount the root disk or a
+  volume, find the user) says why on the console and powers off with 125.
 - **INT-CTR-011** The console is the UART, and is the command's standard
   input, output and error: output and error are one stream. The kernel is
   booted quiet, so that the stream holds only what the command wrote;
-  `--verbose` lets the kernel's messages through.
+  `--verbose` lets the kernel's messages through. Every byte passes as it
+  is, both ways: the init sets the console to do nothing a terminal does (no
+  echo, no editing of lines, no signals from keys, no change to the ends of
+  lines). So that this holds of the first byte of input too, the init says
+  when it is so, with a word on the console that `mym` takes out of what it
+  prints, and `mym` sends the command no input before it has seen it. There
+  is no way to tell the command that its input has ended.
 - **INT-CTR-012** `--volume <file>:<path>` gives the machine a further disk,
   a **volume**, which the init mounts at the path. Up to three may be given.
   The file is a raw disk file holding an ext4 filesystem. It is committed at

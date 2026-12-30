@@ -66,8 +66,8 @@ figures).
 
 Still to come: an AArch64 backend for the JIT; and the devices a Linux desktop
 needs (milestone 5): the framebuffer, input, networking, audio and a real-time
-clock. Disks are the first of those devices and are there; on them `mym` is
-to run an OCI container image directly, of which the disk can be made so far
+clock. Disks are the first of those devices and are there, and on them `mym`
+runs an OCI container image directly
 ([`docs/design/disks-and-containers.md`](docs/design/disks-and-containers.md)).
 
 ## Building
@@ -147,6 +147,29 @@ to `--disk-capacity` (1 GiB unless said), and is gone when `mym` exits; with
 `,ro` the guest cannot write to the disk at all. A file in another format is
 converted first, for instance with `qemu-img convert -O raw`. The kernel
 needs the virtio-mmio transport and the virtio block driver.
+
+### Container images
+
+`mym run --container` runs an OCI container image for `linux/riscv64` in a
+machine of its own: the machine is the container.
+
+```sh
+mym run --container image.tar
+mym run --container image.tar --env MODE=test --volume data.img:/data -- /bin/app --flag
+```
+
+The image is an OCI image layout on this host, a directory or a tar archive
+of one, such as `skopeo copy docker://... oci-archive:image.tar` writes; mym
+fetches nothing. Its layers become one read-only disk, kept in a cache for
+the next run; a kernel is booted on it; and the image's command is the one
+thing that runs, with the console as its input and output. `mym` exits with
+its exit code. What the command writes is gone with the machine, but for
+what it writes to a volume: a raw file holding an ext4 file system, mounted
+where `--volume` says. There is no network yet.
+
+The kernel and the small init that a container run boots are not shipped
+with mym. [`guest/container`](guest/container/README.md) builds them, and
+says how a run finds them.
 
 mym has no firmware of its own. A guest that brings its own, or that is
 firmware, is a **firmware boot**: every image is the guest's, and the first
