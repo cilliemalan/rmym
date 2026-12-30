@@ -59,7 +59,12 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | IMP-SNAP | 1 | |
 | BEH-ATOM-004 | 5 | A memory model only shows between harts: Linux on several. |
 | BEH-TIME-007 | 1, 5 | |
-| BEH-DEV-040 to 060 | 1, 5 from milestone 5 | The framebuffer, input and block devices. |
+| BEH-DEV-040 to 052 | 1, 5 from milestone 5 | The framebuffer and the input device. |
+| BEH-DEV-060 to 073 | 1, 4, 5 from milestone 5 | The disks and the virtio transport: as a guest drives them in the unit tests, hostile queues by a fuzzing target, and a disk that Linux mounts and writes. |
+| INT-CFG-005, INT-DISK, INT-SNAP-006, 007, INT-CLI-007 | 1, 5 from milestone 5 | The disks, from outside the machine. |
+| IMP-VIO, IMP-DISK | 1, 4 from milestone 5 | |
+| INT-CTR, INT-CLI-008, 009 | 1, 5 from milestone 5 | Container runs are no milestone's, and are not built yet: each is tested as it is built, by the flattening in the unit tests and by the container test (VER-SYS-005). |
+| IMP-CTR | 1, 4 from milestone 5 | With them. |
 | INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 5 | The framebuffer. |
 | INT-CFG-004 | 1, 4 | The digests of every tier policy are compared. |
 | INT-C-003 | 1 | Where the host says how many threads a process has. |
@@ -182,13 +187,15 @@ and a code cache too small for the program.
   on Spike.
 - **VER-FUZZ-001** Coverage-guided fuzzing targets, built with sanitizers: the
   instruction decoder, the JIT front end, the ELF loader, the snapshot reader,
-  and the control-protocol decoder. A crash, hang or sanitizer report is a
+  the control-protocol decoder, a virtio queue as a hostile driver would
+  leave it, and the readers of container images. A crash, hang or sanitizer report is a
   failure (BEH-SEC-001, BEH-SEC-002).
   As built: `tests/fuzz` has the targets for the decoder, the ELF loader and
   the control-protocol decoder, one that runs its input as a guest, and one
   that makes a program of its input and compares the tier policies on it,
   which is how the JIT's front end, backend and runtime are fuzzed. They are
-  built by the `fuzz` preset and run by the scheduled job.
+  built by the `fuzz` preset and run by the scheduled job. The targets for
+  the queue and for container images come with what they fuzz.
 - **VER-FUZZ-002** Every failure found by a generator or fuzzer is reduced and
   added to the fixed corpus before its fix is merged.
 
@@ -206,8 +213,10 @@ and a code cache too small for the program.
   (BEH-BOOT-010), where the script also checks what the kernel found of mym's
   SBI and reboots through it. Both boots are handed an initrd and a command
   line, which the script looks for from inside the guest. It also confirms
-  that the framebuffer and input drivers bind once those devices exist. The
-  pins, the build and the test are in `tests/guest/linux`.
+  that the framebuffer and input drivers bind once those devices exist, and,
+  once there are disks, mounts one, writes to it, and finds what it wrote
+  after a reboot and, after a commit, in the disk file. The pins, the build
+  and the test are in `tests/guest/linux`.
 - **VER-SYS-003** The multi-hart stress test runs guest programs built from
   compiler-generated atomics, mutexes and lock-free counters across several
   harts and checks their invariants (BEH-ATOM-001 to 004). It runs many times
@@ -216,6 +225,14 @@ and a code cache too small for the program.
   control protocol, and include malformed frames, a closed pipe, and a stop
   request during a run. They are `tests/serve_test.py`. The same request
   handling is also driven directly, and with random requests, by `mymtest`.
+
+- **VER-SYS-005** The container test runs a container image with `mym run
+  --container` and checks what its command printed, its exit code, that its
+  environment, working directory and user were as the image says, and that
+  a volume kept what was written to it. The image is an OCI image layout
+  that a script in the repository assembles from a static guest program of
+  ours, so that the test needs no container tooling and no registry, and is
+  the same on every host. It is not built yet.
 
 ## Determinism
 
@@ -230,7 +247,9 @@ and a code cache too small for the program.
 - **VER-DET-002** The same is checked for programs using floating point, with
   digests compared only between hosts of the same architecture.
 - **VER-DET-003** A snapshot taken mid-run and restored must reach the same
-  final digest as the uninterrupted run.
+  final digest as the uninterrupted run. Once there are disks this includes
+  a machine with one, whose digest covers what the guest wrote to it
+  (IMP-DISK-005).
 
 ## Floating point
 

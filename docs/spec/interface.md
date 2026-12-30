@@ -2,7 +2,8 @@
 
 How software outside the machine uses it. There are three surfaces: the C API
 in `include/mym/mym.h`, the **control protocol** spoken by the **machine
-process**, and the `mym` command line. Conventions are those of
+process**, and the `mym` command line, which can also run a **container
+image** in a machine ([Container runs](#container-runs)). Conventions are those of
 [`behaviour.md`](behaviour.md).
 
 ## One definition, two bindings
@@ -29,11 +30,11 @@ A machine is created from a configuration that cannot change afterwards.
 | JIT threads | derived from host cores | Background compilation threads, of which at most 16 are started. |
 | Framebuffer | absent | Width and height in pixels, or absent. |
 | Input device | absent | Present or absent. |
-| Block device | absent | Host file path and read-only flag, or absent. |
+| Disks | none | Up to four **disks**, each a disk file and how it is used (INT-CFG-005). |
 
 Fields are added to the configuration structure in the milestone that
-implements them. So far it has the first five; `jit-forced` is refused as
-unsupported on a host the JIT has no backend for.
+implements them. So far it has the first five, and the disks come next;
+`jit-forced` is refused as unsupported on a host the JIT has no backend for.
 
 - **INT-CFG-001** The configuration is a versioned structure: its first field
   states its size, so fields can be added without breaking existing callers.
@@ -44,6 +45,18 @@ unsupported on a host the JIT has no backend for.
   host with no JIT backend it must fail at creation.
 - **INT-CFG-004** Tier policy and JIT threads must have no effect on guest-visible
   behaviour (BEH-DET-001).
+- **INT-CFG-005** A disk is configured by four things: the path of its **disk
+  file**, as UTF-8 on every host; whether it is read-only to the guest;
+  whether it may be committed; and its write capacity, in bytes, which is
+  1 GiB unless stated and is a whole number of 4 KiB blocks (BEH-DEV-064).
+  The disks take the virtio-mmio slots in the order given (BEH-DEV-060).
+  Creation opens every disk file, for writing as well only where the disk may
+  be committed, and opens none later. It fails with the invalid-argument
+  status for more than four disks, a capacity that is not whole blocks, or a
+  disk that is both read-only and to be committed; with the invalid-image
+  status for a file that is empty or not whole sectors; and with the
+  host-failure status for a file that cannot be opened. A read-only disk has
+  no delta, and its capacity is not looked at.
 
 ## Operations
 
@@ -53,8 +66,8 @@ for what each status means.
 
 Implemented so far (milestones 1, 2 and 4, and kernel boot): lifecycle,
 running, the UART, registers, CSRs, memory, translation, breakpoints,
-single-stepping, the trace and snapshots. Still to come: the input device and
-the framebuffer in milestone 5.
+single-stepping, the trace and snapshots. Still to come, in milestone 5: the
+disks first, then the input device and the framebuffer.
 
 ### Lifecycle
 
@@ -127,6 +140,27 @@ the framebuffer in milestone 5.
   for the life of the machine. In the control-protocol binding it is the name of
   a shared-memory object.
 
+### Disks
+
+| Operation | Purpose |
+|---|---|
+| `mym_machine_disk_commit` | Write a disk's delta into its disk file (BEH-DEV-066). |
+
+- **INT-DISK-001** A **commit** names a disk by its place in the
+  configuration, counted from 0. It is made between slices, in any state but
+  after a fatal error: after a power-off in particular, which is when a
+  frontend that wants a guest's work kept will make it. A disk the machine
+  does not have is refused with the invalid-argument status, and one not
+  configured to be committed with the invalid-state status. Committing an
+  empty delta succeeds and writes nothing.
+- **INT-DISK-002** A commit the host fails reports the host-failure status and
+  leaves the machine as it was, the delta with it (BEH-DEV-066). It can be
+  made again.
+- **INT-DISK-003** A commit changes the disk file, and so what a snapshot
+  taken before it expects of the file (INT-SNAP-006): such a snapshot can no
+  longer be restored with that file. Keeping a copy of the file from before
+  is the frontend's affair.
+
 ### Inspection and debugging
 
 | Operation | Purpose |
@@ -195,6 +229,19 @@ the framebuffer in milestone 5.
   the trace and its unread records, breakpoints, and a stop that was
   requested. Nor does it include the host's choices, the tier policy and the
   JIT threads, which whoever restores it makes again.
+- **INT-SNAP-006** Of a disk a snapshot holds its size, whether it is
+  read-only, its write capacity, its delta and a SHA-256 digest of its disk
+  file. It holds neither the file nor its path, which would mean nothing on
+  another host (INT-SNAP-002). Whoever restores names a file for each disk
+  again, in order, and says of each whether it may be committed. A restore
+  is refused with the disk-mismatch status, and creates nothing, if the
+  files are not as many as the disks, or one differs in size or in digest
+  from what the snapshot states.
+- **INT-SNAP-007** A disk file is read whole, to take its digest, only when
+  a snapshot is taken and when one is restored: a machine that is never
+  snapshotted reads only what its guest asks for. A machine may keep a digest
+  it has taken until a commit changes the file. Taking a snapshot fails with
+  the host-failure status, and changes nothing, if a file cannot be read.
 - **INT-SNAP-002** A snapshot must be portable across host operating systems
   and architectures. It states the mym version that wrote it; restore is
   guaranteed only for the same version and must cleanly refuse any other it
@@ -205,7 +252,7 @@ the framebuffer in milestone 5.
   refused without undefined behaviour, and so must one that is well formed
   and describes a state no machine could be in.
 - **INT-SNAP-005** A snapshot is taken between slices, in any state but after
-  a fatal error, and taking one changes nothing of the machine. It
+  a fatal error or a host error, and taking one changes nothing of the machine. It
   accumulates inside the machine like any other output (INT-DEV-001): the
   caller is told its size and collects it in as many pieces as it likes, and
   once it has all of it the machine holds it no longer. A second snapshot
@@ -322,6 +369,21 @@ A snapshot may be larger than a frame, so Restore takes it in pieces
 from the whole. Until then there is no machine. Like Create it succeeds once
 (INT-PROTO-009), and a machine process has one or the other.
 
+Disks, which are not built yet, change three things here, and with them the
+protocol's version becomes 2:
+
+| Type | Request | C function | Request payload | Reply after the status |
+|---|---|---|---|---|
+| 2 | Create | `mym_machine_create` | as now, then disk count 32, zero 32, and for each disk: write capacity 64, flags 32, path length 32, the path | |
+| 30 | Disk commit | `mym_machine_disk_commit` | disk 32 | |
+| 31 | Restore disk | `mym_machine_restore` | flags 32, bytes: the path | |
+
+Bit 0 of a disk's flags says that it is read-only and bit 1 that it may be
+committed; the others are zero, and in Restore disk bit 0 is too, since the
+snapshot says which disks are read-only. Each Restore disk names the file
+of the next disk of the snapshot, and all of them come before the Restore
+whose `last` is 1.
+
 `mym_version` is answered by the handshake. `mym_status_string` and
 `mym_machine_config_init` operate on no machine and have no request: a
 frontend sends every field of the configuration.
@@ -331,7 +393,7 @@ A frontend must assume the machine process may be compromised by its guest
 
 ## Command line
 
-`mym` has no user interface. It has two modes and a version flag.
+`mym` has no user interface. It has three modes and a version flag.
 
 - **INT-CLI-001** `mym --version` prints the version and exits with status 0.
 - **INT-CLI-002** `mym serve` runs as a machine process speaking the control
@@ -347,10 +409,98 @@ A frontend must assume the machine process may be compromised by its guest
   in either boot.
 - **INT-CLI-004** In `run` mode, end of input on standard input must not stop
   the machine. Any failure of mym itself (bad usage, an image that cannot be
-  loaded, a fatal error, a guest left idle with no more input to come) exits
+  loaded, a fatal error, a host error, a commit that failed, a guest left idle
+  with no more input to come) exits
   with status 125 and a message on standard error. So that 125 is never a
   guest's code, guest exit codes above 124 are reported as 124.
 - **INT-CLI-005** `mym run` must behave identically on every run for a one-hart
   machine given the same images, options and input bytes, with input delivered
   at the same slice boundaries. A flag that feeds all of standard input before
   the first slice makes this hold for piped input.
+- **INT-CLI-007** `mym run --disk <file>[,ro|,commit]` gives the machine a
+  disk, and may be given up to four times; the disks are the machine's in
+  that order. With `ro` the disk is read-only to the guest. With `commit` it
+  is committed when the guest powers off, before `mym` exits, and never
+  otherwise. With neither, what the guest writes is kept in the delta and is
+  gone when `mym` exits. `--disk-capacity <size>` sets the write capacity of
+  the disks that follow it.
+- **INT-CLI-008** `mym run --container <layout> [options] [arguments]` is a
+  container run (INT-CTR-001). It takes neither an image nor `--disk`.
+- **INT-CLI-009** `mym image flatten <layout> -o <file>` writes the **root
+  disk** of a container image to the file (INT-CTR-003) and exits with status
+  0, or with 125 and a message if it could not. It creates no machine.
+
+## Container runs
+
+`mym run --container` runs a container image in a machine of its own: the
+machine is the container. Nothing here is the core's. A container image is
+turned into a disk before a machine sees it, and the rest is `mym`, a kernel
+and a small init in the guest
+([ADR-0012](../adr/0012-a-container-image-is-flattened-into-a-disk.md)).
+None of it is built yet.
+
+- **INT-CTR-001** A container run must boot a kernel in a kernel boot, with
+  the container image's **root disk** as the machine's first disk, read-only;
+  run the image's entrypoint as the machine's one workload; connect it to the
+  console; and exit with its exit code (INT-CLI-004). No container runtime
+  runs in the guest.
+- **INT-CTR-002** A container image is read from an OCI image layout on the
+  host, a directory or a tar archive of one. `mym` fetches nothing from a
+  registry and opens no network connection. Of an index it takes the
+  manifest for `linux/riscv64`, and refuses an image that has none. Layers
+  may be plain tar, gzip or zstd.
+- **INT-CTR-003** The root disk is an uncompressed EROFS filesystem holding
+  the image's layers applied in order, with whiteouts and opaque directories
+  honoured. It keeps directories, files, hard and symbolic links, owners,
+  modes, modification times and extended attributes. Device nodes are left
+  out. The same image must give the same root disk, byte for byte, on every
+  host.
+- **INT-CTR-004** Flattening must write nothing to the host but the root
+  disk: no file of the image is ever created on the host's filesystem, so no
+  name in a layer can reach outside it, and no host privilege is needed. A
+  layout or a layer that is malformed is refused with a message, never with
+  a crash (VER-FUZZ-001).
+- **INT-CTR-005** Root disks are kept in a directory under the user's cache
+  directory on each host, named by the digest of the image's manifest, and
+  one that is there is used again. `--no-cache` neither reads nor writes
+  there. `mym` deletes nothing from it.
+- **INT-CTR-006** The kernel and the initramfs of a container run are files
+  on the host: those `--kernel` and `--initrd` name, or else `kernel` and
+  `initramfs` in the directory the environment variable `MYM_SHARE` names,
+  or else in `share/mym` beside the directory of the executable. Where
+  neither is found `mym` exits with status 125 and says how they are built.
+  mym ships neither (BEH-BOOT-004).
+- **INT-CTR-007** The command is the image's Entrypoint followed by its Cmd.
+  Arguments on the command line replace Cmd, and `--entrypoint` the
+  Entrypoint. The environment is the image's Env with each `--env
+  <name>=<value>` over it; the working directory is WorkingDir or what
+  `--workdir` says; the user is User or what `--user` says, by number or by
+  a name that the image's `/etc/passwd` and `/etc/group` resolve. The
+  image's other settings (ExposedPorts, Volumes, Healthcheck, StopSignal)
+  are ignored. A container has no network.
+- **INT-CTR-008** These settings, and the volumes, reach the guest as one
+  file in a cpio archive that `mym` appends to the initramfs. The root disk
+  is the same for every run of an image, and the command line carries none
+  of them.
+- **INT-CTR-009** The init in the initramfs is the guest's first process. It
+  must mount the root disk read-only with a tmpfs over it, so that what the
+  container writes is in guest RAM and gone at power-off; mount `/proc`,
+  `/sys`, `/dev`, and a tmpfs on `/tmp` and on `/run`; set the hostname;
+  mount the volumes; run the command as the user, in the working directory,
+  with the environment; adopt and reap orphaned processes; and pass the
+  interrupt and terminate signals on to the command.
+- **INT-CTR-010** When the command ends the init must sync and unmount the
+  volumes and power the machine off with the command's exit code, or with
+  128 plus the number of the signal that killed it, whatever other processes
+  remain. The code goes to the power device (BEH-DEV-001). A command that
+  could not be started is 127, or 126 where it was found and could not be
+  executed.
+- **INT-CTR-011** The console is the UART, and is the command's standard
+  input, output and error: output and error are one stream. The kernel is
+  booted quiet, so that the stream holds only what the command wrote;
+  `--verbose` lets the kernel's messages through.
+- **INT-CTR-012** `--volume <file>:<path>` gives the machine a further disk,
+  a **volume**, which the init mounts at the path. Up to three may be given.
+  The file is a raw disk file holding an ext4 filesystem. It is committed at
+  power-off, as `--disk <file>,commit` is, unless `:ro` follows the path,
+  which makes it read-only. `mym` neither creates nor formats one.

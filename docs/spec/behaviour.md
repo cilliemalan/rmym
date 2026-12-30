@@ -138,8 +138,8 @@ Guest floating point executes on the host FPU
 - **BEH-DET-001** Which **tier** executed an instruction must never be visible
   to the guest or change any machine state the guest or frontend can observe.
 - **BEH-DET-002** A machine with one hart must be deterministic: the same
-  configuration, images and sequence of frontend operations must produce the
-  same machine state at every slice boundary, on every host. The floating-point
+  configuration, images, **disk files** and sequence of frontend operations
+  must produce the same machine state at every slice boundary, on every host. The floating-point
   items in BEH-FP-005 are excluded, and for those the guarantee holds only
   between hosts of the same architecture.
 - **BEH-DET-003** The machine must never read the host clock, host entropy, or
@@ -191,6 +191,7 @@ Guest floating point executes on the host FPU
   | Reset | The guest requested a reset. |
   | Stop requested | The frontend asked the slice to end early. |
   | Fatal error | The machine cannot continue. This is a mym defect, never a guest error. |
+  | Host error | The host failed the machine: a disk file could not be read (BEH-DEV-067). Neither a mym defect nor a guest error. |
   | Trace full | The instruction trace is on and has reached its limit of unread records. |
 
   A slice that ends idle has still advanced guest time by its full length
@@ -198,7 +199,8 @@ Guest floating point executes on the host FPU
   pointless until it has input to supply.
 
   Where the harts of a slice stop for different reasons, the slice's is the
-  first of theirs in this order: fatal error, power-off, reset, breakpoint,
+  first of theirs in this order: fatal error, host error, power-off, reset,
+  breakpoint,
   trace full, stop requested, budget exhausted, idle.
 
 - **BEH-RUN-002** When a slice ends early, every hart must be stopped at an
@@ -206,8 +208,8 @@ Guest floating point executes on the host FPU
   The harts stop where each of them is, which is not at one time: the
   machine's time is then that of the hart that came furthest, and in the next
   slice the others run until they are level with it.
-- **BEH-RUN-003** After power-off or a fatal error the machine must refuse to
-  run further slices. After a reset stop reason the machine is in its reset
+- **BEH-RUN-003** After power-off, a fatal error or a host error the machine
+  must refuse to run further slices. After a reset stop reason the machine is in its reset
   state with its images reloaded.
 
 ## Reset and boot
@@ -430,21 +432,101 @@ of each: bytes, events and files.
   them. Events supplied while the device's queue is full are dropped and the
   frontend is told.
 
-### Block storage
+### Virtio
 
-- **BEH-DEV-060** When configured, a virtio block device over virtio-mmio must
-  expose a host file named by the frontend, read-only or read-write as
-  configured.
+Every virtio device of the machine is in one of the eight virtio-mmio slots.
+So far the only ones are the disks.
+
+- **BEH-DEV-070** Each slot must be a virtio device over MMIO as version 1.2
+  of the virtio specification describes it, with the register interface of
+  version 2 only: the legacy interface is not offered. Slot *n*, counted from
+  1, raises PLIC source *n*. A slot that holds a device is described in the
+  device tree as `virtio,mmio`. One that holds none is not described, and
+  reads as device ID 0, which is how the specification says a slot is empty.
+- **BEH-DEV-071** A device must offer only the features it implements, and
+  `VIRTIO_F_VERSION_1` among them: a driver that does not accept that one is
+  not given `FEATURES_OK`. Queues are split virtqueues of at most 256
+  entries. Packed queues, indirect descriptors and the event index are not
+  offered.
+- **BEH-DEV-072** Everything a driver puts in a queue is the guest's to
+  choose, and none of it may harm the machine (BEH-SEC-001, BEH-SEC-002). A
+  buffer that is not wholly RAM, a chain that leaves the descriptor table,
+  loops or is longer than the queue, a buffer the device is to read after one
+  it is to write, and an index that says more is available than the queue
+  holds must each leave the device needing a reset: it sets
+  `DEVICE_NEEDS_RESET`, raises its configuration-change interrupt if the
+  driver is ready for one, and does nothing more until the driver resets it.
+  No slice ends for it.
+- **BEH-DEV-073** A driver's reset of a device, and a reset of the machine,
+  must leave the device as it was when the machine was created, but for what
+  a disk holds (BEH-DEV-061).
+
+### Disks
+
+A **disk** is a virtio block device. What it holds comes from a disk file,
+which the guest can never change
+([ADR-0010](../adr/0010-a-disk-is-a-raw-file-and-a-delta.md)).
+
+- **BEH-DEV-060** A machine must have the disks its configuration names, at
+  most four, in the virtio-mmio slots from the first in the order configured.
+  A disk is as large as its disk file, a host file named by the frontend, and
+  holds that file's bytes, from the first, with whatever the guest has
+  written since in place of them (BEH-DEV-061). The file is raw: it has no
+  header and no format. One that is empty, or whose size is not a multiple
+  of 512 bytes, is refused when the machine is created.
+- **BEH-DEV-061** A write by the guest must not change the disk file. It goes
+  to the disk's **disk delta**, which the machine holds, and a read finds
+  there what was written. A delta lasts as long as the machine: a reset of
+  the machine keeps it, as a reboot keeps what is on a disk, and only a
+  **commit** empties it (BEH-DEV-066).
+- **BEH-DEV-062** A disk must offer reading, writing and flushing, in sectors
+  of 512 bytes, through one queue, and `VIRTIO_BLK_F_RO` where it is
+  configured read-only. It offers no other feature of the block device:
+  discard, write-zeroes, several queues, a topology and a lifetime among
+  those it lacks. A request of a type it does not have is answered with the
+  unsupported status.
+- **BEH-DEV-063** A request that reaches past the end of the disk, whose data
+  is not a whole number of sectors, or that writes to a read-only disk must
+  be answered with the I/O error status and change nothing. A flush succeeds
+  and does nothing more: nothing the guest does reaches the host's storage.
+- **BEH-DEV-064** A delta must hold no more than the disk's write capacity,
+  which the configuration sets. It is counted in blocks of 4 KiB that the
+  guest has written to, however much of each. A write that would take the
+  delta past the capacity is answered with the I/O error status and changes
+  nothing; a write to blocks already in the delta always succeeds. A guest
+  can therefore take no more of the host's memory than was allowed it.
+- **BEH-DEV-065** A request must be carried out in full while the driver
+  notifies the queue: when the store to the notification register has
+  retired, the data has moved, the request is in the used ring and the
+  interrupt is raised, unless the driver asked for none. A disk therefore
+  takes no guest time, and between instructions nothing is under way
+  ([ADR-0011](../adr/0011-a-disk-completes-a-request-at-the-notification.md)).
+  Where several harts notify, their requests are carried out one at a time,
+  in an order that is unspecified (BEH-DET-004).
+- **BEH-DEV-066** A commit, which only the frontend can ask for, must write
+  the delta into the disk file, have the host make it durable, and empty the
+  delta. The guest sees nothing of it: the disk holds what it held. A commit
+  that fails leaves the delta whole, so that it can be made again, though
+  the file may by then hold some of it.
+- **BEH-DEV-067** If the host fails to read a disk file, or gives fewer bytes
+  than the file was found to have, the slice must end with the host-error
+  stop reason, and the guest must not be given a result made of it. An I/O
+  error status would have shown the guest something of the host
+  (BEH-DET-003).
+
+A disk file is the frontend's to keep unchanged while a machine has it: mym
+writes it only in a commit, and does not notice another's write, except when
+a snapshot is restored (INT-SNAP-006).
 
 Not specified yet: networking, audio, a real-time clock and a source of
-entropy, which milestone 5 specifies and implements with the three devices
-above, and a GPU-backed display, which is later still.
+entropy, which milestone 5 specifies and implements with the framebuffer and
+the input device, and a GPU-backed display, which is later still.
 
 ## Security
 
 - **BEH-SEC-001** Guest code is untrusted. No guest behaviour may cause the
   machine process to read or write host memory outside the machine's own state,
-  to access host files other than a configured block-device file, or to execute
+  to access host files other than the configured disk files, or to execute
   host code not generated by mym.
 - **BEH-SEC-002** A guest must not be able to crash or hang the machine
   process. A slice must always end within a bounded time of its budget being

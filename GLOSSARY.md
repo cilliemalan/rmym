@@ -76,8 +76,41 @@ The flat RISC-V boot image (`Image`) that kernel boot starts. Any guest that car
 _Avoid_: vmlinux, payload
 
 **Stop reason**:
-Why a slice ended and control returned to the frontend, such as budget exhausted, all harts idle, breakpoint, guest power-off, or fatal machine error.
+Why a slice ended and control returned to the frontend, such as budget exhausted, all harts idle, breakpoint, guest power-off, a fatal machine error, or a host error.
 _Avoid_: Exit code, halt cause
+
+### Storage
+
+**Disk**:
+A block device of a machine, as the guest sees it. A machine has up to four.
+_Avoid_: Drive, block device (that is the virtio device a disk is), volume (see below)
+
+**Disk file**:
+The host file whose bytes a disk holds. It is raw, and the guest never changes it.
+_Avoid_: Disk image, image (an image is loaded into memory), VHD
+
+**Disk delta**:
+The blocks the guest has written to a disk, which the machine holds in memory until a commit. It is state of the machine, and so is in a snapshot.
+_Avoid_: Overlay (that is the guest's overlayfs), write layer, cache
+
+**Commit**:
+Writing a disk delta into its disk file and emptying it. Only the frontend asks for one.
+_Avoid_: Flush (that is the guest's request, and reaches no file), save, sync
+
+**Container image**:
+An OCI image: a manifest, a configuration and layers. Always in both words.
+_Avoid_: Image, Docker image
+
+**Root disk**:
+The disk file that `mym` makes of a container image by applying its layers: one read-only filesystem.
+_Avoid_: Rootfs, flattened image
+
+**Container run**:
+A machine that runs the command of one container image and powers off with its exit code. The machine is the container.
+_Avoid_: Container (alone, for the machine)
+
+**Volume**:
+A disk that a container run mounts at a path, for data that is to outlast the run.
 
 **Trace**:
 The record a machine keeps, when asked, of every retired instruction and every trap, with what each changed. The frontend collects it between slices.

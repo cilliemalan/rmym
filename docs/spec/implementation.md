@@ -11,7 +11,7 @@ tests in [`verification.md`](verification.md).
 |---|---|---|
 | `mymcore` | `src/core` | The emulator: harts, memory, devices, both tiers. Private static library. |
 | `libmym` | `src/capi`, `include/mym/mym.h` | The C API over `mymcore`. Shared library. |
-| `mym` | `src/cli` | Machine process and standalone runner. Uses `mym.h` only. |
+| `mym` | `src/cli` | Machine process and standalone runner, and what turns a container image into a disk. Uses `mym.h` only. |
 | `mymtest` | `tests` | Unit tests. Links `mymcore` and compiles the C API and control-protocol sources in. |
 | GDB stub | to be added | Separate executable; a frontend that speaks the GDB remote protocol. |
 
@@ -26,7 +26,10 @@ tests in [`verification.md`](verification.md).
   assembler library for the JIT, which is asmjit
   ([ADR-0007](../adr/0007-asmjit-as-an-assembler-only.md)). Both are fetched at
   configure time and pinned: googletest to a release, and asmjit, which has no
-  releases, to a commit. Moving a pin is a change of its own.
+  releases, to a commit. Moving a pin is a change of its own. The command
+  line alone will also have zlib, zstd and a JSON reader, fetched and pinned
+  in the same way, for reading container images (IMP-CTR-001); `mymcore` and
+  `libmym` have none of them.
 
 ## Hart state and the tier seam
 
@@ -419,13 +422,84 @@ them is idle, which is what a kernel that reads the time on one hart and
 acts on it on another needs; two harts that both run are brought level only
 by the end of the slice ([ADR-0003](../adr/0003-harts-run-on-parallel-host-threads.md)).
 
+## Virtio and disks
+
+Not built yet. The decisions are in
+[ADR-0010](../adr/0010-a-disk-is-a-raw-file-and-a-delta.md) and
+[ADR-0011](../adr/0011-a-disk-completes-a-request-at-the-notification.md).
+
+- **IMP-VIO-001** The virtio-mmio transport is written once, for every virtio
+  device: the registers, the negotiation, the queues and the walking of
+  descriptor chains. A device model is handed a request as buffers that have
+  been checked, and never reads a queue or follows a guest address itself.
+- **IMP-VIO-002** Every address a driver gives (of a queue's three parts, of
+  a buffer) is checked against the memory map, as wholly RAM, before it
+  becomes a host address, and checked again each time it is used, since a
+  queue's memory is the guest's to change. The walk of a chain is bounded by
+  the size of the queue, so that it ends whatever the chain says
+  (BEH-DEV-072).
+- **IMP-VIO-003** What a device writes to guest RAM (the data of a read, the
+  status of a request, the used ring) is a write other than a hart's own
+  store: it calls `Hart::note_write` first and keeps what that returns until
+  the write is done (IMP-INV-003).
+- **IMP-VIO-004** A device is driven by whichever hart stores to its
+  registers, under a lock of the device's own, which is held for the whole
+  of a request (BEH-DEV-065). A hart never waits for another hart while it
+  holds one (IMP-THR-007).
+- **IMP-DISK-001** A disk file is reached through a small interface in
+  `src/core/host` (open, size, read at an offset, write at an offset, make
+  durable, close), one implementation per host (IMP-GEN-002). Reads and
+  writes name their offset: a file has no position that two harts could
+  share.
+- **IMP-DISK-002** A delta is a map from the number of a 4 KiB block to its
+  contents. A block enters it whole, filled from the disk file where the
+  guest wrote only part of it, and memory is taken for a block when it is
+  written, never for the capacity ahead of need (BEH-DEV-064).
+- **IMP-DISK-003** A commit writes the delta's blocks to the file in rising
+  order, has the host make the file durable, and only then empties the
+  delta (BEH-DEV-066).
+- **IMP-DISK-004** A disk's section of a snapshot holds the transport's and
+  the queue's state, what INT-SNAP-006 lists, and the delta's blocks in
+  rising order. `load` refuses a block outside the disk, one out of order or
+  twice, and more blocks than the capacity allows (IMP-SNAP-004).
+- **IMP-DISK-005** The state digest of a machine covers each delta, as block
+  numbers and contents in rising order, so that tiers, hosts and runs are
+  compared on what they wrote to a disk. It does not cover the disk files,
+  which are inputs, as images are.
+- **IMP-DISK-006** SHA-256, for the digest of a disk file, is implemented in
+  `mymcore`: it is small, and the core takes on no library for it.
+
+## Container runs
+
+Not built yet. The decision is in
+[ADR-0012](../adr/0012-a-container-image-is-flattened-into-a-disk.md).
+
+- **IMP-CTR-001** Reading a container image and writing a root disk is code
+  of the command line, in `src/cli`, and depends on nothing of `mymcore`. It
+  invokes no program of the host. Its tar reader and its EROFS writer are
+  mym's own; decompression and JSON are the libraries' (IMP-GEN-004).
+- **IMP-CTR-002** A container image is untrusted. Every length and count read
+  from a layout, a manifest, an archive or a compressed stream is checked
+  before it is used as a size, and names are made into paths within the
+  image's root, with `..` and absolute names refused, before anything is
+  done with them. `mymtest` compiles these sources in, as it does the
+  control protocol's, and a fuzzing target reads archives (INT-CTR-004).
+- **IMP-CTR-003** Nothing of the host goes into a root disk: no time, no
+  name, no identifier that is not derived from the image, and files are laid
+  out in an order the image alone decides (INT-CTR-003).
+- **IMP-CTR-004** The init is a guest program in this repository, in C with
+  no C library, with the kernel configuration for container runs and the
+  script that builds the kernel and the initramfs beside it, in
+  `guest/container`. It is built by the RISC-V Clang the guest tests use
+  (VER-CI-001). Building `mym` needs none of it.
+
 ## Machine process
 
 - **IMP-PROC-001** The machine process opens no file, socket or other host
-  resource on the guest's behalf, other than a configured block-device file
-  opened at creation.
+  resource on the guest's behalf, other than the configured disk files,
+  opened when the machine is created or restored.
 - **IMP-PROC-002** After start-up the machine process needs only its pipes, its
-  shared memory, an open block-device file, threads, and the ability to map
+  shared memory, its open disk files, threads, and the ability to map
   executable memory. Nothing in the design may add to this list without
   revising this requirement.
 - **IMP-PROC-003** Reducing the process's host privileges to that list, using
@@ -489,7 +563,9 @@ hosts.
 
 Status: milestones 1, 2 and 3 are implemented, except that milestone 3 has no
 AArch64 backend yet: on an AArch64 host the interpreter runs everything
-(IMP-JIT-012). Milestone 4 is implemented. Milestone 5 is not started.
+(IMP-JIT-012). Milestone 4 is implemented. Milestone 5 is begun: its disks
+are specified and are built first ([Disks and container
+runs](#disks-and-container-runs)), and nothing of it is built yet.
 Kernel boot, which belongs to no milestone, is implemented.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
@@ -505,8 +581,8 @@ Kernel boot, which belongs to no milestone, is implemented.
 4. **Several harts and snapshots.** Several harts on parallel threads, with
    the SBI extensions a kernel built for them needs, and snapshots.
 5. **Devices.** What a machine needs to boot Linux to a graphical desktop:
-   the framebuffer, the input device and the virtio block device, which
-   `behaviour.md` specifies, and networking, audio, a real-time clock and a
+   the framebuffer, the input device and the disks, which `behaviour.md`
+   specifies, and networking, audio, a real-time clock and a
    source of entropy, which it does not yet. The milestone starts by
    specifying those four, and whatever else the desktop turns out to need.
    Each takes what it needs from the frontend, never from the host
@@ -586,6 +662,43 @@ Left for later:
 Not in scope: a kernel or firmware shipped with mym; compressed, ELF or EFI
 kernels; booting through OpenSBI's `fw_payload` or `fw_dynamic`; and SBI
 extensions that Linux does not need on this machine.
+
+### Disks and container runs
+
+The disks are the first piece of milestone 5: the virtio-mmio transport
+they bring is what every later virtio device stands on. Running a container
+image is built on them and belongs to no milestone, as kernel boot belonged
+to none. [`docs/design/disks-and-containers.md`](../design/disks-and-containers.md)
+records what was decided and why.
+
+The work, in order, each step with its requirements and tests:
+
+1. The specification and the decision records (ADR-0010, ADR-0011,
+   ADR-0012). Done.
+2. The virtio-mmio transport and the disk, read-only, with a fuzzing target
+   for the queue.
+3. The delta and writes, the disks of the configuration, the snapshot
+   sections and the restore that names the files again, and the commit, in
+   the C API and the control protocol.
+4. `mym run --disk`, and the Linux boot test mounting a disk and writing to
+   it.
+5. The reader of container images and the EROFS writer, `mym image flatten`,
+   and their fuzzing target.
+6. The init, the kernel configuration for container runs, and the script
+   that builds them.
+7. `mym run --container`, with volumes and the cache, and the container
+   test.
+
+Left for later: discard, so that a delta can shrink; a released `mym` that
+carries a kernel and an initramfs; a volume the init formats when it is
+empty; a scratch disk as the upper layer of a container's root; standard
+error apart from standard output; pruning the cache; and a network for a
+container, which waits for milestone 5 to specify one.
+
+Not in scope: disk file formats other than raw (VHD, VHDX, qcow2), which
+their own tools convert; fetching a container image from a registry; a
+container runtime in the guest; and a device that shares a host directory
+with the guest.
 
 After the milestones, in no fixed order: the GDB stub (possible any time after
 milestone 2), process sandboxing, a GPU-backed display, and the later

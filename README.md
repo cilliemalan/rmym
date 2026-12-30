@@ -58,8 +58,10 @@ and floating-point code at about four times
 figures).
 
 Still to come: an AArch64 backend for the JIT; and the devices a Linux desktop
-needs (milestone 5): the framebuffer, input, block storage, networking, audio
-and a real-time clock.
+needs (milestone 5): disks, which are specified and are being built first, the
+framebuffer, input, networking, audio and a real-time clock. On the disks,
+`mym` is to run an OCI container image directly
+([`docs/design/disks-and-containers.md`](docs/design/disks-and-containers.md)).
 
 ## Building
 
