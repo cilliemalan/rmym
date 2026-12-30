@@ -6,6 +6,7 @@
 #include "core/elf.hpp"
 #include "core/error.hpp"
 #include "core/fdt.hpp"
+#include "core/kernel.hpp"
 
 namespace mym {
 
@@ -52,6 +53,11 @@ constexpr u64 page_floor(u64 address) noexcept {
     return address & ~(platform::page_size - 1);
 }
 
+/// Whether two ranges of memory share a byte. Neither wraps.
+constexpr bool overlap(u64 first, u64 first_size, u64 second, u64 second_size) noexcept {
+    return first < second + second_size && second < first + first_size;
+}
+
 /// The CSRs whose changes the trace reports: those that hold state of their
 /// own. Views of another CSR (sstatus, sie, sip, fcsr) and the counters,
 /// which change with every instruction, are left out.
@@ -84,7 +90,7 @@ void append_change(std::vector<u8>& out, u8 kind, unsigned size, u32 number, u64
 } // namespace
 
 Machine::Machine(const MachineConfig& config)
-    : config_(validated(config)), bus_(config.ram_mib * platform::mib),
+    : config_(validated(config)), bus_(config.ram_mib * platform::mib), sbi_(bus_, uart_, power_),
       hart_(0, bus_, config.instructions_per_tick), plic_(&hart_, 1) {
     bus_.map(platform::power_base, platform::power_size, power_);
     bus_.map(platform::clint_base, platform::clint_size, clint_);
@@ -160,6 +166,9 @@ void Machine::require_room(const Layout& layout) const {
             throw Error(ErrorCode::invalid_image, "it would overlap an image already loaded");
         }
     }
+    if (kernel_ && kernel_->address + kernel_->memory_size > layout.images_end) {
+        throw Error(ErrorCode::invalid_image, "it would overlap the kernel");
+    }
 }
 
 void Machine::place(u64 address, std::span<const u8> bytes, u64 zero_tail) {
@@ -172,6 +181,9 @@ void Machine::place(u64 address, std::span<const u8> bytes, u64 zero_tail) {
 }
 
 u64 Machine::entry() const noexcept {
+    if (kernel_) {
+        return kernel_->address;
+    }
     if (explicit_entry_) {
         return *explicit_entry_;
     }
@@ -180,6 +192,9 @@ u64 Machine::entry() const noexcept {
 
 void Machine::load_elf(std::span<const u8> file) {
     require_fresh();
+    if (kernel_) {
+        throw Error(ErrorCode::invalid_state, "the machine boots a kernel");
+    }
     const ElfImage elf = parse_elf(file);
     // Check everything before changing anything (INT-OP-002).
     std::vector<Image> loaded;
@@ -204,6 +219,9 @@ void Machine::load_elf(std::span<const u8> file) {
 void Machine::load_raw(u64 address, std::span<const u8> bytes) {
     require_fresh();
     require_fits(address, bytes.size());
+    if (kernel_ && overlap(address, bytes.size(), kernel_->address, kernel_->memory_size)) {
+        throw Error(ErrorCode::invalid_image, "the image would overlap the kernel");
+    }
     Image image{address, std::vector<u8>(bytes.begin(), bytes.end()), 0};
     images_.reserve(images_.size() + 1);
     place(image.address, image.bytes);
@@ -212,8 +230,35 @@ void Machine::load_raw(u64 address, std::span<const u8> bytes) {
 
 void Machine::set_entry(u64 address) {
     require_fresh();
+    if (kernel_) {
+        throw Error(ErrorCode::invalid_state, "the machine boots a kernel");
+    }
     explicit_entry_ = address;
     hart_.pc = entry();
+}
+
+void Machine::load_kernel(std::span<const u8> file) {
+    require_fresh();
+    if (elf_entry_ || explicit_entry_) {
+        throw Error(ErrorCode::invalid_state, "the machine boots firmware");
+    }
+    // Check everything before changing anything (INT-OP-002). The offset and
+    // the size are the file's word, checked here against RAM.
+    const KernelImage image = parse_kernel(file);
+    if (image.load_offset > bus_.ram_size()) {
+        throw Error(ErrorCode::invalid_image, "the kernel does not fit in RAM");
+    }
+    const u64 address = platform::ram_base + image.load_offset;
+    require_fits(address, image.memory_size);
+    for (const Image& other : images_) {
+        if (overlap(address, image.memory_size, other.address,
+                    other.bytes.size() + other.zero_tail)) {
+            throw Error(ErrorCode::invalid_image, "the kernel would overlap an image");
+        }
+    }
+    Kernel kernel{std::vector<u8>(file.begin(), file.end()), address, image.memory_size};
+    kernel_ = std::move(kernel);
+    reset();
 }
 
 void Machine::load_initrd(std::span<const u8> bytes) {
@@ -248,8 +293,15 @@ void Machine::reset() {
     if (!initrd_.empty()) {
         place(layout_.initrd_address, initrd_);
     }
+    if (kernel_) {
+        place(kernel_->address, kernel_->bytes);
+    }
     place(layout_.device_tree_address, layout_.device_tree);
     hart_.reset(entry(), layout_.device_tree_address);
+    hart_.set_sbi(kernel_ ? &sbi_ : nullptr);
+    if (kernel_) {
+        sbi_.start(hart_); // BEH-BOOT-008
+    }
     state_ = State::fresh;
 }
 
@@ -340,6 +392,11 @@ StopReason Machine::run_hart(u64 end, bool stepping) {
             return StopReason::reset;
         case PowerRequest::none:
             break;
+        }
+        if (kernel_ && hart.privilege == privilege::machine) {
+            // BEH-BOOT-009: a trap was taken that S-mode was not given, and
+            // in a kernel boot there is no M-mode software to take it.
+            throw Error(ErrorCode::unsupported, "a trap reached M-mode in a kernel boot");
         }
         if (hart.clock >= end) {
             return StopReason::budget_exhausted;

@@ -18,6 +18,7 @@
 #include "core/host/atomic.hpp"
 #include "core/host/fma.hpp"
 #include "core/rvc.hpp"
+#include "core/sbi.hpp"
 
 namespace mym {
 
@@ -884,6 +885,14 @@ void Hart::execute_slow(Op op, u32 insn, u64 next) {
 
     switch (op) {
     case Op::ecall:
+        if (privilege == privilege::supervisor && sbi_ != nullptr) {
+            // BEH-SBI-001: in kernel boot the call is answered here, and the
+            // instruction retires. Firmware would have taken a trap to answer
+            // it, and a trap leaves no reservation behind (BEH-ATOM-003).
+            sbi_->call(*this);
+            reservation_valid = false;
+            break;
+        }
         trap_cause = cause::user_ecall + privilege;
         trap_value = 0;
         goto trap;

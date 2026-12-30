@@ -6,4 +6,10 @@ const char* version() noexcept {
     return "@PROJECT_VERSION@";
 }
 
+u32 version_number() noexcept {
+    // Braces, so that a part too large for its field does not compile.
+    return (u32{@PROJECT_VERSION_MAJOR@} << 16) | (u32{u8{@PROJECT_VERSION_MINOR@}} << 8) |
+           u32{u8{@PROJECT_VERSION_PATCH@}};
+}
+
 } // namespace mym

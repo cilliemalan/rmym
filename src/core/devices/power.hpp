@@ -22,6 +22,10 @@ public:
     bool write(Hart& hart, u64 offset, unsigned size, u64 value) override;
     void reset() override;
 
+    /// Makes a request on the guest's behalf, as its write to the device
+    /// would, and ends the hart's burst. The first request stands.
+    void ask(Hart& hart, PowerRequest request, u32 exit_code = 0) noexcept;
+
     PowerRequest request() const noexcept { return request_.load(std::memory_order_acquire); }
     /// The exit code of a power-off request.
     u32 exit_code() const noexcept { return exit_code_.load(std::memory_order_relaxed); }

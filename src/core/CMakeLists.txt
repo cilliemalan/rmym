@@ -40,12 +40,16 @@ add_library(mymcore STATIC
     host/memory.cpp
     host/memory.hpp
     interpreter.cpp
+    kernel.cpp
+    kernel.hpp
     machine.cpp
     machine.hpp
     mmu.cpp
     platform.hpp
     rvc.cpp
     rvc.hpp
+    sbi.cpp
+    sbi.hpp
     version.hpp
     ${MYM_HOST_SOURCES}
     "${CMAKE_CURRENT_BINARY_DIR}/version.cpp")

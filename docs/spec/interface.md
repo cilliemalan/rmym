@@ -152,7 +152,9 @@ snapshots.
   of another (`sstatus`, `sie`, `sip`, `fcsr`) are reported as the register
   that holds the state, and the counters, which every instruction changes,
   are not reported. A memory change is reported at the virtual address the
-  instruction stored to.
+  instruction stored to. An SBI call (BEH-SBI-001) is a retired `ecall`, and
+  memory it wrote is reported at its physical address, which is how the call
+  names it.
 - **INT-DBG-005** Enabling the trace must not change guest-visible behaviour.
 - **INT-DBG-009** Trace records accumulate inside the machine until the
   frontend reads them (INT-DEV-001), whole records at a time. So that they

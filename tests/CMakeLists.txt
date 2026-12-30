@@ -30,6 +30,7 @@ add_executable(mymtest
     privileged_test.cpp
     protocol_test.cpp
     rvc_test.cpp
+    sbi_test.cpp
     trace_test.cpp
     version_test.cpp
     "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp"

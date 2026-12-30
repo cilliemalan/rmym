@@ -16,6 +16,7 @@
 #include "core/devices/uart.hpp"
 #include "core/hart.hpp"
 #include "core/platform.hpp"
+#include "core/sbi.hpp"
 
 namespace mym {
 
@@ -103,6 +104,12 @@ inline constexpr std::size_t buffer_limit = std::size_t{1} << 20;
 ///
 /// One hart, run on the caller's thread by the interpreter.
 ///
+/// A machine boots in one of two ways. In firmware boot, which is what it
+/// does unless a kernel is loaded, the images are all there is: the hart
+/// starts in M-mode at their entry point. In kernel boot the machine places a
+/// kernel, starts it in S-mode, and is itself the SBI the kernel calls
+/// (BEH-BOOT-007).
+///
 /// Operations that are refused throw Error and leave the machine unchanged.
 /// Apart from request_stop, a machine is used by one thread at a time
 /// (INT-C-002).
@@ -130,6 +137,16 @@ public:
 
     /// Overrides the entry point.
     void set_entry(u64 address);
+
+    /// Loads a kernel, a flat RISC-V boot image, where its header asks to be,
+    /// and makes this a kernel boot. It replaces any earlier kernel, and
+    /// leaves the machine in its reset state. Refused with invalid_state if
+    /// the machine has an ELF image or a stated entry point, which make it a
+    /// firmware boot; those are refused in turn once it has a kernel.
+    void load_kernel(std::span<const u8> file);
+
+    /// Whether a kernel is loaded.
+    bool kernel_boot() const noexcept { return kernel_.has_value(); }
 
     /// Supplies the initrd, which the machine places below the device tree
     /// and names in it (BEH-BOOT-006). It replaces any earlier one, and an
@@ -239,6 +256,13 @@ private:
         u64 images_end = 0;
     };
 
+    /// The kernel of a kernel boot, and the memory it occupies.
+    struct Kernel {
+        std::vector<u8> bytes;
+        u64 address = 0;
+        u64 memory_size = 0;
+    };
+
     void require_fresh() const;
     void require_fits(u64 address, u64 size) const;
     void require_hart(u32 hart) const;
@@ -257,11 +281,13 @@ private:
     Uart uart_;
     Clint clint_;
     Power power_;
+    Sbi sbi_;
     Hart hart_;
     Plic plic_;
 
     Layout layout_;
     std::vector<Image> images_;
+    std::optional<Kernel> kernel_;
     std::vector<u8> initrd_;
     std::string command_line_;
     std::optional<u64> elf_entry_;

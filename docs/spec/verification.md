@@ -43,6 +43,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | BEH-DET-004 | review | Interleaving cannot be asserted; per-hart behaviour is covered by 3 and 4. |
 | BEH-TIME, BEH-RUN | 1, 4 | |
 | BEH-BOOT | 1, 5 | |
+| BEH-SBI | 1, 5 | Each call by a kernel of a few instructions; all of it together by the Linux boot. |
 | BEH-MEM, BEH-DEV | 1, 5 | |
 | BEH-SEC | 4, review | Fuzzing plus review of every guest-controlled host access. |
 | INT-GEN, INT-CFG, INT-OP, INT-RUN, INT-DEV | 1 | |

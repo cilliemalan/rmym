@@ -17,19 +17,25 @@ bool Power::read(Hart& /*hart*/, u64 /*offset*/, unsigned /*size*/, u64& value) 
     return true;
 }
 
+void Power::ask(Hart& hart, PowerRequest request, u32 exit_code) noexcept {
+    if (this->request() != PowerRequest::none) {
+        return; // the first request stands
+    }
+    exit_code_.store(exit_code, std::memory_order_relaxed);
+    request_.store(request, std::memory_order_release);
+    hart.end_burst();
+}
+
 bool Power::write(Hart& hart, u64 offset, unsigned /*size*/, u64 value) {
-    if (offset != 0 || request() != PowerRequest::none) {
-        return true; // the first request stands
+    if (offset != 0) {
+        return true;
     }
     const u32 command = static_cast<u32>(value) & 0xffff;
     const u32 code = (static_cast<u32>(value) >> 16) & 0xffff;
     if (command == command_pass || command == command_fail) {
-        exit_code_.store(command == command_fail ? code : 0, std::memory_order_relaxed);
-        request_.store(PowerRequest::power_off, std::memory_order_release);
-        hart.end_burst();
+        ask(hart, PowerRequest::power_off, command == command_fail ? code : 0);
     } else if (command == command_reset) {
-        request_.store(PowerRequest::reset, std::memory_order_release);
-        hart.end_burst();
+        ask(hart, PowerRequest::reset);
     }
     return true;
 }
