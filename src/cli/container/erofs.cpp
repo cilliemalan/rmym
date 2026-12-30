@@ -1,6 +1,7 @@
 #include "erofs.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <unordered_map>
 
@@ -270,23 +271,33 @@ Plan write_erofs(const Node& root, const std::array<std::uint8_t, 16>& uuid, std
     }
     plan.size = block * block_size;
 
-    // The superblock and the inodes.
+    // The superblock and the inodes. Each is made apart and then put in its
+    // place, which is checked to be one.
     Bytes metadata(static_cast<std::size_t>(metadata_size));
-    std::uint8_t* const super = metadata.data() + super_offset;
-    put<std::uint32_t>(super, magic);
-    put<std::uint32_t>(super + 8, feature_compat_mtime);
+    const auto put_at = [&metadata](std::uint64_t at, const std::uint8_t* bytes,
+                                    std::size_t count) {
+        if (at > metadata.size() || count > metadata.size() - at) {
+            throw Failure("the root disk's metadata was laid out wrongly");
+        }
+        std::copy_n(bytes, count, metadata.begin() + static_cast<std::ptrdiff_t>(at));
+    };
+    std::array<std::uint8_t, super_size> super{};
+    put<std::uint32_t>(super.data(), magic);
+    put<std::uint32_t>(super.data() + 8, feature_compat_mtime);
     super[12] = 12; // a block is 2^12 bytes
-    put<std::uint16_t>(super + 14, static_cast<std::uint16_t>(inodes[0].nid()));
-    put<std::uint64_t>(super + 16, inodes.size());
-    put<std::uint32_t>(super + 36, static_cast<std::uint32_t>(block));
+    put<std::uint16_t>(super.data() + 14, static_cast<std::uint16_t>(inodes[0].nid()));
+    put<std::uint64_t>(super.data() + 16, inodes.size());
+    put<std::uint32_t>(super.data() + 36, static_cast<std::uint32_t>(block));
     // The inodes are counted from the start, block 0, and there are no
     // shared attributes for the block after them to hold.
-    std::memcpy(super + 48, uuid.data(), uuid.size());
-    std::memcpy(super + 64, "mym", 3);
+    std::copy(uuid.begin(), uuid.end(), super.begin() + 48);
+    std::copy_n("mym", 3, super.begin() + 64);
+    put_at(super_offset, super.data(), super.size());
 
     for (std::uint64_t index = 0; index < inodes.size(); ++index) {
         const Inode& inode = inodes[index];
-        std::uint8_t* const at = metadata.data() + inode.offset;
+        std::array<std::uint8_t, inode_size> core{};
+        std::uint8_t* const at = core.data();
         put<std::uint16_t>(at, format_extended_plain);
         // How long the attributes are: one for the header, and one for
         // each four bytes after it.
@@ -301,9 +312,8 @@ Plan write_erofs(const Node& root, const std::array<std::uint8_t, 16>& uuid, std
         put<std::uint32_t>(at + 28, inode.node->gid);
         put<std::uint64_t>(at + 32, static_cast<std::uint64_t>(inode.node->mtime));
         put<std::uint32_t>(at + 44, inode.links);
-        if (!inode.xattrs.empty()) {
-            std::memcpy(at + inode_size, inode.xattrs.data(), inode.xattrs.size());
-        }
+        put_at(inode.offset, core.data(), core.size());
+        put_at(inode.offset + inode_size, inode.xattrs.data(), inode.xattrs.size());
     }
     out.write(0, metadata.data(), metadata.size());
 
