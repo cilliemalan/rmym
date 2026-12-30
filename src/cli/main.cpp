@@ -4,6 +4,7 @@
 #include <mym/mym.h>
 
 #include "host_stdio.hpp"
+#include "image.hpp"
 #include "serve.hpp"
 
 #include <cerrno>
@@ -40,10 +41,14 @@ void print_usage(std::FILE* stream) {
         "Usage: mym run [options] <elf>...\n"
         "       mym run [options] --kernel <image>\n"
         "       mym serve\n"
+        "       mym image flatten <layout> -o <file>\n"
         "       mym --help | --version\n"
         "\n"
         "serve hosts one machine for another program, which drives it through the\n"
         "control protocol on standard input and output.\n"
+        "\n"
+        "image flatten writes the root disk of a container image, an OCI image layout\n"
+        "for linux/riscv64, as one read-only EROFS file system.\n"
         "\n"
         "run loads the images into a machine, connects its UART to standard input\n"
         "and output, and runs until the guest powers off. It exits with the guest's\n"
@@ -504,6 +509,8 @@ int main(int argc, char** argv) {
         code = exit_ok;
     } else if (command == "run") {
         code = run(argc - 2, argv + 2);
+    } else if (command == "image") {
+        code = mymcli::image_command(argc - 2, argv + 2);
     } else if (command == "serve" && argc == 2) {
         code = mymcli::serve();
     } else {

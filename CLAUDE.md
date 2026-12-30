@@ -67,6 +67,13 @@ wrong between harts goes wrong rarely.
   request, tabulated in `docs/spec/interface.md`. Add both together.
 - A value from the guest or from a protocol frame is checked before it is
   converted to an enumeration or used as a size.
+- What reads a container image and writes a root disk is `mymcontainer`
+  (`src/cli/container`): it includes nothing of `src/core` and links nothing
+  of it, and neither the core nor `libmym` links it or zlib or zstd. A
+  container image is untrusted: every length read from one is checked before
+  it is a size, and no name from one ever becomes a path on the host
+  (IMP-CTR-002). `src/common` holds what both sides are built with, and
+  depends on neither.
 - `mymtest` compiles `src/capi/capi.cpp` in and links `mymcore`. Never link it to
   `libmym` as well: that puts two copies of the core in one process. New C API
   source files must be added to both `src/capi` and `tests`.

@@ -35,6 +35,9 @@ and so is milestone 4, several harts and snapshots:
   another program over a control protocol.
 - Kernel boot: a kernel is started with no firmware, by an SBI built into mym
   ([ADR-0008](docs/adr/0008-kernel-boot-with-a-built-in-sbi.md)).
+- `mym image flatten`, which turns an OCI container image for `linux/riscv64`
+  into a disk: its layers as one read-only EROFS file system
+  ([ADR-0012](docs/adr/0012-a-container-image-is-flattened-into-a-disk.md)).
 
 - A JIT for x86-64 hosts: guest code that runs often is compiled, a region at
   a time, on background threads, and the interpreter runs the rest. Which of
@@ -64,7 +67,7 @@ figures).
 Still to come: an AArch64 backend for the JIT; and the devices a Linux desktop
 needs (milestone 5): the framebuffer, input, networking, audio and a real-time
 clock. Disks are the first of those devices and are there; on them `mym` is
-to run an OCI container image directly
+to run an OCI container image directly, of which the disk can be made so far
 ([`docs/design/disks-and-containers.md`](docs/design/disks-and-containers.md)).
 
 ## Building

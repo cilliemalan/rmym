@@ -180,6 +180,11 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Unit tests
         run: ${{ matrix.wrap }} ./build/${{ matrix.preset }}/bin/mymtest
+      # The command-line tests have fsck.erofs look at a root disk where it
+      # is installed (INT-CTR-003).
+      - name: Install the EROFS tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y erofs-utils
       - name: Command-line tests against the shared library
         if: matrix.preset != 'tsan'
         run: $PYTHON tests/cli_test.py ./build/${{ matrix.preset }}/bin/mym

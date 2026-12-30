@@ -84,7 +84,11 @@ Benchmarks are a sixth activity, tracked but not a gate.
 - **VER-UNIT-002** Unit tests may link `mymcore` and test its parts directly:
   decoder, instruction semantics, software TLB and page walks, PMP, each device
   model, the device-tree generator, the ELF loader, the snapshot format, and the
-  control-protocol codec. A virtio device is tested as a driver uses it:
+  control-protocol codec. They link `mymcontainer` as well, and test the
+  reading of container images with layouts, archives and compressed streams
+  that the tests write themselves, and a root disk with a reader of their
+  own; `tests/cli_test.py` also has `fsck.erofs` judge one where it is
+  installed, which it is in CI on Linux. A virtio device is tested as a driver uses it:
   through its registers, with a queue the test lays out in guest RAM, and a
   disk file the test writes to the host's temporary directory.
 - **VER-UNIT-003** Every C API function has tests for its success path and for
@@ -199,8 +203,9 @@ and a code cache too small for the program.
   which is how the JIT's front end, backend and runtime are fuzzed. They are
   built by the `fuzz` preset and run by the scheduled job. `fuzz_virtio`
   is the hostile driver: its input is register writes and stores to the
-  memory a disk's queue is in. The target for container images comes with
-  what it fuzzes.
+  memory a disk's queue is in. `fuzz_container` reads its input as JSON and
+  as a layer, plain or compressed, applies it to a tree and lays out a file
+  system of it.
 - **VER-FUZZ-002** Every failure found by a generator or fuzzer is reduced and
   added to the fixed corpus before its fix is merged.
 

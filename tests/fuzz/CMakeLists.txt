@@ -24,6 +24,11 @@ mym_fuzz_target(fuzz_snapshot fuzz_snapshot.cpp)
 mym_fuzz_target(fuzz_tiers fuzz_tiers.cpp)
 mym_fuzz_target(fuzz_virtio fuzz_virtio.cpp)
 
+# The readers of container images are the command line's, and have no
+# machine in them.
+mym_fuzz_target(fuzz_container fuzz_container.cpp)
+target_link_libraries(fuzz_container PRIVATE mymcontainer)
+
 # The control protocol is part of the command-line program. As in mymtest it
 # is compiled in with the C API, against the core.
 mym_fuzz_target(fuzz_protocol

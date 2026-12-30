@@ -95,6 +95,30 @@ def virtio(write=False):
     ])
 
 
+def container():
+    """A layer of a container image, as fuzz_container reads one: a tar
+    archive, plain and in gzip, with the kinds of entry a layer has."""
+    import gzip
+    import io
+    import tarfile
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        def add(name, kind=tarfile.REGTYPE, data=b"", link="", pax=None):
+            info = tarfile.TarInfo(name)
+            info.type, info.size, info.linkname = kind, len(data), link
+            info.pax_headers = pax or {}
+            tar.addfile(info, io.BytesIO(data))
+        add("bin", tarfile.DIRTYPE)
+        add("bin/tool", data=b"tool", pax={"SCHILY.xattr.user.note": "n"})
+        add("bin/also", tarfile.LNKTYPE, link="bin/tool")
+        add("lib", tarfile.SYMTYPE, link="usr/lib")
+        add("bin/.wh.gone")
+        add("etc/.wh..wh..opq")
+        add("d" * 120 + "/" + "f" * 80, data=b"long")
+    return {"layer": out.getvalue(), "gzip": gzip.compress(out.getvalue(), mtime=0),
+            "json": b'{"architecture":"riscv64","config":{"Env":["A=b"],"Cmd":null}}'}
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -104,6 +128,7 @@ def main():
         "fuzz_guest": {"guest": CODE},
         "fuzz_protocol": {"conversation": protocol()},
         "fuzz_virtio": {"read": virtio(), "write": virtio(write=True)},
+        "fuzz_container": container(),
     }
     for target, files in seeds.items():
         directory = pathlib.Path(sys.argv[1]) / target

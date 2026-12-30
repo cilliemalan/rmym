@@ -16,7 +16,7 @@ The machine is the container. `mym` boots a kernel in a kernel boot (ADR-0008), 
 
 ## Consequences
 
-The command line gains its first dependencies, zlib, zstd and a JSON reader, and a reader of untrusted archives, which is fuzzed. None of it is in `mymcore` or `libmym`, and none of it runs in a machine process that a frontend started.
+The command line gains its first dependencies, the decompressors of zlib and zstd, and readers of untrusted archives and JSON, which are fuzzed. The JSON reader was to be a library's too; what an image's index, manifest and configuration need of JSON turned out to be two hundred lines, which is less to answer for than a dependency. None of it is in `mymcore` or `libmym`, and none of it runs in a machine process that a frontend started.
 
 Nothing of an image is ever created as a file on the host. A name in a layer cannot reach outside the image, because there is nowhere for it to reach, and owners and modes are kept without host privilege.
 

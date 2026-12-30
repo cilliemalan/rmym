@@ -16,6 +16,8 @@ FetchContent_MakeAvailable(googletest)
 # and mymcore would put two copies of the core in one process.
 add_executable(mymtest
     capi_test.cpp
+    container_fixture.hpp
+    container_test.cpp
     decode_test.cpp
     device_tree.hpp
     devices_test.cpp
@@ -58,7 +60,8 @@ target_compile_definitions(mymtest PRIVATE
     MYM_STATIC
     MYM_EXPECTED_VERSION="${PROJECT_VERSION}")
 find_package(Threads REQUIRED)
-target_link_libraries(mymtest PRIVATE mymcore GTest::gtest_main Threads::Threads)
+# What reads container images is a library of the command line's own.
+target_link_libraries(mymtest PRIVATE mymcore mymcontainer GTest::gtest_main Threads::Threads)
 
 # mymharness: runs guest test programs for the ISA suites and the differential
 # tests. Like mymtest it links the core directly.

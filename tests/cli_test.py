@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests the mym command line against a real `mym` executable (INT-CLI-001,
-INT-CLI-003, INT-CLI-004, INT-CLI-005, INT-CLI-007, VER-UNIT-005; INT-GEN-002 in that the
+INT-CLI-003, INT-CLI-004, INT-CLI-005, INT-CLI-007, INT-CLI-009, VER-UNIT-005; INT-GEN-002 in that the
 executable under test uses only the shared library). Guest programs are
 assembled here from instruction words, so no RISC-V toolchain is needed.
 
@@ -8,10 +8,13 @@ assembled here from instruction words, so no RISC-V toolchain is needed.
 """
 
 import pathlib
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+
+import oci_layout
 
 RAM_BASE = 0x8000_0000
 FAILURE = 125  # mym's own exit status for any failure of mym itself
@@ -409,6 +412,74 @@ def main():
         check.expect("a capacity that is no size",
                      with_disk("--disk-capacity", "lots", "--disk", str(disk)), FAILURE, b"",
                      b"--disk-capacity")
+
+        # INT-CLI-009, INT-CTR-002, INT-CTR-003: the root disk of a container
+        # image, from a layout that is a directory or a tar archive of one.
+        layers = [
+            [("dir", "bin"), ("file", "bin/tool", b"\x7fELF" + bytes(5000), 0o755),
+             ("hardlink", "bin/also", "bin/tool"), ("symlink", "lib", "usr/lib"),
+             ("file", "etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n"),
+             ("file", "gone", b"gone"), ("dir", "emptied"), ("file", "emptied/old", b"old"),
+             ("char", "dev/null"),
+             ("file", "noted", b"", {"uid": 1000, "gid": 1000, "xattrs": {"user.note": "n"}})],
+            [("whiteout", "gone"), ("opaque", "emptied"), ("file", "emptied/new", b"new")] +
+            [("file", f"many/{index:04d}-{'n' * 50}", str(index).encode())
+             for index in range(200)],
+        ]
+        layout = check.directory / "layout"
+        oci_layout.make_layout(layout, layers)
+        archive = check.directory / "layout.tar"
+        oci_layout.make_layout(archive, layers, archive=True)
+        root = check.directory / "root.img"
+        check.expect("flattens a container image",
+                     check.run(["image", "flatten", str(layout), "-o", str(root)]), 0, b"")
+        disk = root.read_bytes() if root.exists() else b""
+        check.expect_equal("to an EROFS file system of whole blocks",
+                           (disk[1024:1028], len(disk) % 4096), (b"\xe2\xe1\xf5\xe0", 0))
+        again = check.directory / "again.img"
+        check.expect("and from an archive of the layout",
+                     check.run(["image", "flatten", "-o", str(again), str(archive)]), 0, b"")
+        check.expect_equal("to the same bytes", again.read_bytes(), disk)
+        # The file system's own tools, where there are any, say what they
+        # make of it.
+        fsck = shutil.which("fsck.erofs")
+        if fsck:
+            out = check.directory / "extracted"
+            result = subprocess.run([fsck, f"--extract={out}", str(root)], capture_output=True)
+            check.expect_equal("fsck.erofs accepts it", result.returncode, 0)
+            names = sorted(str(path.relative_to(out)) for path in out.rglob("*"))
+            check.expect_equal("and finds the files of the image in it",
+                               ([name for name in names if not name.startswith("many/")],
+                                len(names),
+                                (out / "bin/tool").read_bytes() if (out / "bin/tool").exists() else b"",
+                                (out / "many" / f"0199-{'n' * 50}").read_bytes()
+                                if (out / "many").exists() else b""),
+                               (["bin", "bin/also", "bin/tool", "dev", "emptied", "emptied/new",
+                                 "etc", "etc/passwd", "lib", "many", "noted"], 211,
+                                b"\x7fELF" + bytes(5000), b"199"))
+        else:
+            print("skip fsck.erofs is not installed")
+
+        other = check.directory / "amd64"
+        oci_layout.make_layout(other, layers, oci_layout.image_config(architecture="amd64"))
+        missing = check.directory / "none.img"
+        check.expect("an image for another machine",
+                     check.run(["image", "flatten", str(other), "-o", str(missing)]), FAILURE,
+                     b"", b"linux/riscv64")
+        check.expect("a layout that is not there",
+                     check.run(["image", "flatten", str(check.directory / "nowhere"), "-o",
+                                str(missing)]), FAILURE, b"", b"mym:")
+        blob = next(path for path in sorted((layout / "blobs/sha256").iterdir())
+                    if path.read_bytes()[:2] == b"\x1f\x8b")
+        blob.write_bytes(blob.read_bytes() + b"\x00")  # still gzip, and no longer the blob
+        check.expect("a layer that is not what its digest says",
+                     check.run(["image", "flatten", str(layout), "-o", str(missing)]), FAILURE,
+                     b"", b"mym:")
+        check.expect_equal("and nothing is written for any of them",
+                           [path.name for path in check.directory.glob("none.img*")], [])
+        check.expect("image with nothing to do", check.run(["image"]), FAILURE, b"", b"Usage")
+        check.expect("flatten with no output", check.run(["image", "flatten", str(layout)]),
+                     FAILURE, b"", b"Usage")
 
         print(f"{check.failures} failures")
         return 1 if check.failures else 0

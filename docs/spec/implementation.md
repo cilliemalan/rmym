@@ -12,6 +12,7 @@ tests in [`verification.md`](verification.md).
 | `mymcore` | `src/core` | The emulator: harts, memory, devices, both tiers. Private static library. |
 | `libmym` | `src/capi`, `include/mym/mym.h` | The C API over `mymcore`. Shared library. |
 | `mym` | `src/cli` | Machine process and standalone runner, and what turns a container image into a disk. Uses `mym.h` only. |
+| `mymcontainer` | `src/cli/container` | Reads a container image and writes its root disk. Private static library of the command line's; has nothing of the core in it. |
 | `mymtest` | `tests` | Unit tests. Links `mymcore` and compiles the C API and control-protocol sources in. |
 | GDB stub | to be added | Separate executable; a frontend that speaks the GDB remote protocol. |
 
@@ -27,9 +28,11 @@ tests in [`verification.md`](verification.md).
   ([ADR-0007](../adr/0007-asmjit-as-an-assembler-only.md)). Both are fetched at
   configure time and pinned: googletest to a release, and asmjit, which has no
   releases, to a commit. Moving a pin is a change of its own. The command
-  line alone will also have zlib, zstd and a JSON reader, fetched and pinned
-  in the same way, for reading container images (IMP-CTR-001); `mymcore` and
-  `libmym` have none of them.
+  line alone also has the decompressors of zlib and of zstd, for reading the
+  layers of container images (IMP-CTR-001): their release archives are
+  fetched and pinned in the same way, and the few files that decompress are
+  built by rules of ours, not by the libraries' own build systems.
+  `mymcore` and `libmym` have neither.
 
 ## Hart state and the tier seam
 
@@ -507,13 +510,15 @@ them, and each disk then checks its own file against its section.
 
 ## Container runs
 
-Not built yet. The decision is in
+Built in part: a container image is read and its root disk written. The
+init, the kernel and the run itself are to come. The decision is in
 [ADR-0012](../adr/0012-a-container-image-is-flattened-into-a-disk.md).
 
 - **IMP-CTR-001** Reading a container image and writing a root disk is code
-  of the command line, in `src/cli`, and depends on nothing of `mymcore`. It
-  invokes no program of the host. Its tar reader and its EROFS writer are
-  mym's own; decompression and JSON are the libraries' (IMP-GEN-004).
+  of the command line, in `src/cli/container`, and depends on nothing of
+  `mymcore`. It invokes no program of the host. Its readers of tar and of
+  JSON and its EROFS writer are mym's own; decompression is the libraries'
+  (IMP-GEN-004).
 - **IMP-CTR-002** A container image is untrusted. Every length and count read
   from a layout, a manifest, an archive or a compressed stream is checked
   before it is used as a size, and names are made into paths within the
@@ -523,11 +528,49 @@ Not built yet. The decision is in
 - **IMP-CTR-003** Nothing of the host goes into a root disk: no time, no
   name, no identifier that is not derived from the image, and files are laid
   out in an order the image alone decides (INT-CTR-003).
+- **IMP-CTR-005** The layers are read twice and never held: once for what
+  each entry is, from which the tree of the image is made and the place of
+  everything in the root disk decided, and once for the bytes of the files
+  that are left, which go straight from the layer to their place. Memory is
+  taken for what the files are, not for what they hold, and nothing is
+  written to the host but the root disk, under another name until it is
+  whole (INT-CTR-004).
 - **IMP-CTR-004** The init is a guest program in this repository, in C with
   no C library, with the kernel configuration for container runs and the
   script that builds the kernel and the initramfs beside it, in
   `guest/container`. It is built by the RISC-V Clang the guest tests use
   (VER-CI-001). Building `mym` needs none of it.
+
+As built, `mymcontainer` is these, each a file or two of
+`src/cli/container`:
+
+- `source`: streams of bytes, of a file or a part of one, and of what a gzip
+  or a zstd stream holds, told apart by how they begin.
+- `json`, `tar`: the readers. The tar reader has ustar, the pax records for
+  long names, large sizes, owners, times and extended attributes, and GNU's
+  long names and binary numbers. A sparse file it refuses.
+- `layout`: the files of an image layout, in a directory or found once in a
+  tar archive, and the search of its index for the image for
+  `linux/riscv64`. A descriptor that does not say what machine its image is
+  for is looked into; the configuration says. Every blob read is checked
+  against the SHA-256 it is named by (`src/common/sha256.cpp`, which the
+  core is built with too), the layers as they stream past.
+- `tree`: the image as one tree of what its files are. A layer's whiteouts
+  are applied before its entries, wherever in it they stand, so that they
+  take away only what the layers below left. A file of several names is one
+  node under each.
+- `erofs`: the writer. Every inode is of the extended form, so that each has
+  its own time and a 32-bit owner, and of the plain layout: its data is
+  whole blocks, in a row. Nothing is compressed, put inline or shared. That
+  costs a block for a file of one byte, and makes a layout that is the same
+  every time and that there is little to get wrong in. The inodes follow
+  the superblock, as `mkfs.erofs` puts them, so that none is numbered 0.
+  An extended attribute whose name EROFS has no prefix for is left out.
+- `flatten`: the two passes of IMP-CTR-005. A root disk of more than 64 GiB
+  is refused, so that an image cannot fill the host's disk by what it claims
+  to hold.
+
+`mym image flatten` is `src/cli/image.cpp`.
 
 ## Machine process
 
@@ -722,7 +765,8 @@ The work, in order, each step with its requirements and tests:
    it. Done: stock Linux's own driver finds the disk and keeps an ext4 file
    system on it.
 5. The reader of container images and the EROFS writer, `mym image flatten`,
-   and their fuzzing target.
+   and their fuzzing target. Done. `fsck.erofs` accepts what is written; no
+   kernel has mounted one yet, which is step 7's test.
 6. The init, the kernel configuration for container runs, and the script
    that builds them.
 7. `mym run --container`, with volumes and the cache, and the container

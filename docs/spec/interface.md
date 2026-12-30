@@ -434,7 +434,8 @@ machine is the container. Nothing here is the core's. A container image is
 turned into a disk before a machine sees it, and the rest is `mym`, a kernel
 and a small init in the guest
 ([ADR-0012](../adr/0012-a-container-image-is-flattened-into-a-disk.md)).
-None of it is built yet.
+So far a root disk can be made (`mym image flatten`, INT-CTR-002 to 004);
+running one is to come.
 
 - **INT-CTR-001** A container run must boot a kernel in a kernel boot, with
   the container image's **root disk** as the machine's first disk, read-only;
@@ -445,13 +446,15 @@ None of it is built yet.
   host, a directory or a tar archive of one. `mym` fetches nothing from a
   registry and opens no network connection. Of an index it takes the
   manifest for `linux/riscv64`, and refuses an image that has none. Layers
-  may be plain tar, gzip or zstd.
+  may be plain tar, gzip or zstd. The manifest, the configuration and every
+  layer must have the SHA-256 digest the image names them by, or the image
+  is refused.
 - **INT-CTR-003** The root disk is an uncompressed EROFS filesystem holding
   the image's layers applied in order, with whiteouts and opaque directories
   honoured. It keeps directories, files, hard and symbolic links, owners,
-  modes, modification times and extended attributes. Device nodes are left
-  out. The same image must give the same root disk, byte for byte, on every
-  host.
+  modes, modification times and extended attributes, but for an attribute
+  in a namespace EROFS has no place for. Device nodes are left out. The same
+  image must give the same root disk, byte for byte, on every host.
 - **INT-CTR-004** Flattening must write nothing to the host but the root
   disk: no file of the image is ever created on the host's filesystem, so no
   name in a layer can reach outside it, and no host privilege is needed. A
