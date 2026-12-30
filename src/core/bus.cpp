@@ -1,9 +1,11 @@
 #include "core/bus.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 #include "core/error.hpp"
 #include "core/platform.hpp"
+#include "core/snapshot.hpp"
 
 namespace mym {
 
@@ -114,6 +116,49 @@ void Bus::add_ram_to(Digest& digest) const noexcept {
         digest.add(offset);
         digest.add(page, platform::page_size);
     }
+}
+
+void Bus::save_ram(SnapshotWriter& out) const {
+    const u8* const ram = ram_.data();
+    const auto holds_something = [&](std::size_t offset) {
+        const u8* const page = ram + offset;
+        return page[0] != 0 || std::memcmp(page, page + 1, platform::page_size - 1) != 0;
+    };
+    std::size_t offset = 0;
+    while (offset < ram_.size()) {
+        if (!ram_.committed(offset)) {
+            offset = (offset | (host::Memory::chunk_size - 1)) + 1;
+            continue;
+        }
+        if (!holds_something(offset)) {
+            offset += platform::page_size;
+            continue;
+        }
+        // A run ends at a page of zeroes, or where the chunk does: the next
+        // chunk may never have been touched.
+        const std::size_t chunk_end =
+            std::min(ram_.size(), (offset | (host::Memory::chunk_size - 1)) + 1);
+        std::size_t end = offset + platform::page_size;
+        while (end < chunk_end && holds_something(end)) {
+            end += platform::page_size;
+        }
+        out.begin_section(snapshot::ram);
+        out.quad(offset);
+        out.bytes({ram + offset, end - offset});
+        out.end_section();
+        offset = end;
+    }
+}
+
+void Bus::load_ram(SnapshotReader& in) {
+    const u64 offset = in.quad();
+    const std::span<const u8> bytes = in.bytes(in.remaining());
+    snapshot::require(offset % platform::page_size == 0 && !bytes.empty() &&
+                          bytes.size() % platform::page_size == 0 && offset <= ram_size_ &&
+                          bytes.size() <= ram_size_ - offset,
+                      "a run of RAM is not whole pages of it");
+    u8* const memory = ram(platform::ram_base + offset, bytes.size());
+    std::memcpy(memory, bytes.data(), bytes.size());
 }
 
 void Bus::reset() {

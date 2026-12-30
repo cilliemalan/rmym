@@ -11,6 +11,8 @@
 namespace mym {
 
 class Hart;
+class SnapshotReader;
+class SnapshotWriter;
 
 /// A memory-mapped device model. Offsets are relative to the device's base
 /// address. `size` is 1, 2, 4 or 8 and the access lies wholly inside the
@@ -33,6 +35,14 @@ public:
 
     /// Returns the device to its state at machine reset.
     virtual void reset() = 0;
+
+    /// Writes the device's state as the fields of its own section of a
+    /// snapshot (IMP-SNAP-003), and reads it back. A device with no state
+    /// of its own has no section. What load reads is untrusted: it refuses,
+    /// with Error(invalid_snapshot), a state the device could not be in
+    /// (INT-SNAP-004).
+    virtual void save(SnapshotWriter& /*out*/) const {}
+    virtual void load(SnapshotReader& /*in*/) {}
 };
 
 /// Guest physical address space: RAM and the devices around it. Every access
@@ -72,6 +82,15 @@ public:
     /// Adds the contents of RAM to a digest. A page of zeroes adds nothing,
     /// so RAM that was never used and RAM that was zeroed are the same.
     void add_ram_to(Digest& digest) const noexcept;
+
+    /// Writes RAM to a snapshot: a section for each run of pages that hold
+    /// anything but zeroes, as its offset in RAM and its bytes. Pages that
+    /// were never touched are not read to find that out (IMP-SNAP-002).
+    void save_ram(SnapshotWriter& out) const;
+
+    /// Reads one such section into RAM, which must be zeroes there. Refuses
+    /// a run that is not of whole pages inside RAM (INT-SNAP-004).
+    void load_ram(SnapshotReader& in);
 
     /// Returns RAM to zeroes and every device to its reset state.
     void reset();

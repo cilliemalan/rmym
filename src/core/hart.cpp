@@ -7,6 +7,8 @@
 
 #include "core/fp.hpp"
 #include "core/jit/ir.hpp"
+#include "core/jit/jit.hpp"
+#include "core/snapshot.hpp"
 
 namespace mym {
 
@@ -805,6 +807,215 @@ bool Hart::csr_write(u32 address, u64 value, bool retiring) {
         return true;
     }
     return false;
+}
+
+// --- Snapshots ----------------------------------------------------------------
+
+void Hart::save(SnapshotWriter& out) const {
+    out.word(id_);
+    for (const u64 value : x) {
+        out.quad(value);
+    }
+    for (const u64 value : f) {
+        out.quad(value);
+    }
+    out.quad(pc);
+    out.quad(clock);
+    out.quad(unretired);
+    out.word(privilege);
+    for (const u64 value :
+         {mstatus,       mtvec,   mscratch, mepc,       mcause,  mtval,   mie,
+          mip,           medeleg, mideleg,  mcounteren, menvcfg, mseccfg, minstret_offset,
+          mcycle_offset, stvec,   sscratch, sepc,       scause,  stval,   scounteren,
+          senvcfg,       satp,    stimecmp}) {
+        out.quad(value);
+    }
+    for (const u64 value : pmpaddr) {
+        out.quad(value);
+    }
+    out.bytes(pmpcfg);
+    out.quad(mtime_offset.load(std::memory_order_relaxed));
+    out.quad(mtimecmp.load(std::memory_order_relaxed));
+    out.flag(msip.load(std::memory_order_relaxed));
+    out.word(fflags);
+    out.word(frm);
+    out.flag(landing_pad_expected);
+    out.flag(waiting);
+    out.word(hsm_state.load(std::memory_order_relaxed));
+    out.quad(start_pc);
+    out.quad(start_opaque);
+    out.flag(reservation_valid);
+    out.word(reservation_size);
+    out.quad(reservation_address);
+    out.quad(reservation_value);
+
+    // The TLBs: for each, the entries that hold a page, each as where it is
+    // in the TLB, what it may be used for, and the page's virtual and
+    // physical addresses. A host address means nothing to another machine.
+    const auto physical_of = [this](u64 tag, u64 addend) {
+        return bus_.address_of(host_address(tag + addend));
+    };
+    for (const auto& mode : tlb) {
+        u32 count = 0;
+        for (const TlbEntry& entry : mode) {
+            count += entry.read_tag != no_page || entry.write_tag != no_page ||
+                             entry.guarded_tag != no_page
+                         ? 1
+                         : 0;
+        }
+        out.word(count);
+        for (u32 index = 0; index < tlb_entries; ++index) {
+            const TlbEntry& entry = mode[index];
+            const bool writable = entry.write_tag != no_page || entry.guarded_tag != no_page;
+            const u64 page = entry.read_tag != no_page    ? entry.read_tag
+                             : entry.write_tag != no_page ? entry.write_tag
+                                                          : entry.guarded_tag;
+            if (page == no_page) {
+                continue;
+            }
+            out.word(index);
+            out.byte(static_cast<u8>((entry.read_tag != no_page ? 1 : 0) | (writable ? 2 : 0)));
+            out.quad(page);
+            out.quad(physical_of(page, entry.addend));
+        }
+    }
+    for (const auto& mode : fetch_tlb) {
+        u32 count = 0;
+        for (const FetchTlbEntry& entry : mode) {
+            count += entry.tag != no_page ? 1 : 0;
+        }
+        out.word(count);
+        for (u32 index = 0; index < tlb_entries; ++index) {
+            const FetchTlbEntry& entry = mode[index];
+            if (entry.tag == no_page) {
+                continue;
+            }
+            out.word(index);
+            out.quad(entry.tag);
+            out.quad(physical_of(entry.tag, entry.addend));
+        }
+    }
+}
+
+void Hart::load(SnapshotReader& in) {
+    using snapshot::require;
+    require(in.word() == id_, "a hart is out of place");
+    for (u64& value : x) {
+        value = in.quad();
+    }
+    require(x[0] == 0, "x0 is not zero");
+    for (u64& value : f) {
+        value = in.quad();
+    }
+    pc = in.quad();
+    clock = in.quad();
+    unretired = in.quad();
+    privilege = in.word();
+    require((pc & 1) == 0 && unretired <= clock, "a hart's program counter or clock is not one");
+    require(privilege == privilege::user || privilege == privilege::supervisor ||
+                privilege == privilege::machine,
+            "a hart is in no privilege mode");
+
+    // The CSRs, each of which must hold what a write of it could have left.
+    for (u64* const value :
+         {&mstatus,       &mtvec,   &mscratch, &mepc,       &mcause,  &mtval,   &mie,
+          &mip,           &medeleg, &mideleg,  &mcounteren, &menvcfg, &mseccfg, &minstret_offset,
+          &mcycle_offset, &stvec,   &sscratch, &sepc,       &scause,  &stval,   &scounteren,
+          &senvcfg,       &satp,    &stimecmp}) {
+        *value = in.quad();
+    }
+    const u64 satp_mode = satp >> satp::mode_shift;
+    const bool legal =
+        (mstatus & ~mstatus_writable) == 0 &&
+        (mstatus & mstatus::mpp) != (u64{2} << mstatus::mpp_shift) && (mtvec & 2) == 0 &&
+        (stvec & 2) == 0 && (mepc & 1) == 0 && (sepc & 1) == 0 && (mie & ~mie_writable) == 0 &&
+        (mip & ~interrupt::supervisor) == 0 && (medeleg & ~medeleg_writable) == 0 &&
+        (mideleg & ~interrupt::supervisor) == 0 && (mcounteren & ~counteren_writable) == 0 &&
+        (scounteren & ~counteren_writable) == 0 &&
+        (legal_envcfg(menvcfg) & menvcfg_writable) == menvcfg &&
+        (legal_envcfg(senvcfg) & senvcfg_writable) == senvcfg && (mseccfg & ~mseccfg_mlpe) == 0 &&
+        (satp_mode == satp::mode_bare || satp_mode == satp::mode_sv39) &&
+        ((satp_mode << satp::mode_shift) | (satp & satp::ppn)) == satp;
+    require(legal, "a CSR holds what it cannot");
+    for (u64& value : pmpaddr) {
+        value = in.quad();
+        require((value & ~pmpaddr_writable) == 0, "a PMP address holds what it cannot");
+    }
+    const std::span<const u8> configurations = in.bytes(pmp::entries);
+    for (unsigned index = 0; index < pmp::entries; ++index) {
+        const u8 config = configurations[index];
+        require((config & ~(pmp::r | pmp::w | pmp::x | pmp::a | pmp::lock)) == 0 &&
+                    ((config & pmp::w) == 0 || (config & pmp::r) != 0),
+                "a PMP configuration holds what it cannot");
+        pmpcfg[index] = config;
+    }
+    mtime_offset.store(in.quad(), std::memory_order_relaxed);
+    mtimecmp.store(in.quad(), std::memory_order_relaxed);
+    msip.store(in.flag(), std::memory_order_relaxed);
+    fflags = in.word();
+    frm = in.word();
+    require(fflags <= 0x1f && frm <= 7, "the floating-point CSRs hold what they cannot");
+    landing_pad_expected = in.flag();
+    waiting = in.flag();
+    const u32 state = in.word();
+    // Never pending: a start asked for in a slice is done by its end.
+    require(state == hsm::started || state == hsm::stopped || state == hsm::suspended,
+            "a hart is in no state");
+    hsm_state.store(state, std::memory_order_relaxed);
+    start_pc = in.quad();
+    start_opaque = in.quad();
+    reservation_valid = in.flag();
+    reservation_size = in.word();
+    require(reservation_size == 0 || reservation_size == 4 || reservation_size == 8,
+            "a reservation is of no size");
+    reservation_address = in.quad();
+    reservation_value = in.quad();
+
+    // What is derived from those, and then the TLBs, which that empties.
+    context_changed();
+    const auto host_addend = [this](u32 index, u64 page, u64 physical) {
+        require(index < tlb_entries && (page & (platform::page_size - 1)) == 0 &&
+                    (page >> platform::page_shift) % tlb_entries == index &&
+                    (physical & (platform::page_size - 1)) == 0,
+                "a TLB entry is not one");
+        // Where the page is checked against the memory map (IMP-MEM-003).
+        const u8* const host_page = bus_.ram(physical, platform::page_size);
+        require(host_page != nullptr, "a TLB entry is of no page of RAM");
+        return static_cast<u64>(reinterpret_cast<std::uintptr_t>(host_page)) - page;
+    };
+    for (auto& mode : tlb) {
+        const u32 count = in.word();
+        require(count <= tlb_entries, "a TLB has too many entries");
+        for (u32 entry_number = 0; entry_number < count; ++entry_number) {
+            const u32 index = in.word();
+            const u8 allowed = in.byte();
+            const u64 page = in.quad();
+            const u64 physical = in.quad();
+            require(allowed >= 1 && allowed <= 3, "a TLB entry allows nothing");
+            const u64 addend = host_addend(index, page, physical);
+            // Stores to it are noticed if anything wants them to be.
+            const bool guarded =
+                store_logging_ || (jit_ != nullptr && jit_->is_protected(physical));
+            const bool writable = (allowed & 2) != 0;
+            mode[index] =
+                TlbEntry{(allowed & 1) != 0 ? page : no_page, writable && !guarded ? page : no_page,
+                         addend, writable && guarded ? page : no_page};
+        }
+    }
+    for (auto& mode : fetch_tlb) {
+        const u32 count = in.word();
+        require(count <= tlb_entries, "a TLB has too many entries");
+        for (u32 entry_number = 0; entry_number < count; ++entry_number) {
+            const u32 index = in.word();
+            const u64 page = in.quad();
+            const u64 physical = in.quad();
+            mode[index % tlb_entries] = FetchTlbEntry{page, host_addend(index, page, physical)};
+        }
+    }
+    // Nothing of another hart's, or of the frontend's, came with it.
+    forget_compiled();
+    fence_targets_ = 0;
+    logged_stores_.clear();
 }
 
 } // namespace mym

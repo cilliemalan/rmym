@@ -1,6 +1,7 @@
 #include "core/devices/power.hpp"
 
 #include "core/hart.hpp"
+#include "core/snapshot.hpp"
 
 namespace mym {
 
@@ -46,6 +47,22 @@ void Power::reset() {
     exit_code_.store(0, std::memory_order_relaxed);
     hart_.store(0, std::memory_order_relaxed);
     asked_.store(false, std::memory_order_seq_cst);
+}
+
+void Power::save(SnapshotWriter& out) const {
+    out.word(static_cast<u32>(request()));
+    out.word(exit_code());
+    out.word(hart());
+}
+
+void Power::load(SnapshotReader& in) {
+    const u32 request = in.word();
+    snapshot::require(request <= static_cast<u32>(PowerRequest::reset),
+                      "the power device was asked for nothing there is");
+    exit_code_.store(in.word(), std::memory_order_relaxed);
+    hart_.store(in.word(), std::memory_order_relaxed);
+    asked_.store(request != 0, std::memory_order_seq_cst);
+    request_.store(static_cast<PowerRequest>(request), std::memory_order_release);
 }
 
 } // namespace mym

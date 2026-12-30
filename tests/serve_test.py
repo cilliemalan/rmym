@@ -21,10 +21,11 @@ REPLY = 1
 (HELLO, CREATE, DESTROY, LOAD_ELF, LOAD_RAW, SET_ENTRY, RESET, RUN, REQUEST_STOP, UART_WRITE,
  UART_READ, READ_REGISTER, WRITE_REGISTER, READ_CSR, WRITE_CSR, READ_MEMORY, WRITE_MEMORY,
  TRANSLATE, ADD_BREAKPOINT, REMOVE_BREAKPOINT, STEP, SET_TRACE, TRACE_READ, LOAD_INITRD,
- SET_COMMAND_LINE, LOAD_KERNEL) = range(1, 27)
+ SET_COMMAND_LINE, LOAD_KERNEL, SNAPSHOT, SNAPSHOT_READ, RESTORE) = range(1, 30)
 
 # Statuses and stop reasons, as in mym.h.
 OK, INVALID_ARGUMENT, INVALID_STATE, UNSUPPORTED, INVALID_IMAGE = 0, 1, 4, 5, 6
+INVALID_SNAPSHOT = 8
 STOP_BUDGET, STOP_POWER_OFF, STOP_REQUESTED = 0, 3, 5
 
 RAM_BASE = 0x8000_0000
@@ -209,6 +210,53 @@ class Tests:
         self.check("the process exits once its machine is destroyed",
                    child.process.wait(timeout=TIMEOUT) == 0)
 
+    # INT-SNAP-001, INT-SNAP-005, INT-PROTO-011: one machine process takes a
+    # snapshot, which is collected from it in pieces, and another is given it
+    # in pieces and has the machine from then on.
+    def snapshots_and_restores(self, child):
+        child.start()
+        status, _ = child.call(LOAD_RAW, struct.pack("<Q", RAM_BASE) + hello_program(7))
+        self.check("load a raw image", status == OK, status)
+        status, rest = child.call(SNAPSHOT)
+        size = struct.unpack("<Q", rest)[0] if len(rest) == 8 else None
+        self.check("take a snapshot", status == OK and size, (status, rest))
+        snapshot = b""
+        while True:
+            status, rest = child.call(SNAPSHOT_READ, struct.pack("<I", 1500))
+            if status != OK or not rest:
+                break
+            snapshot += rest
+        self.check("collect it in pieces", status == OK and len(snapshot) == size,
+                   (status, len(snapshot), size))
+
+        other = Child(self.mym)
+        try:
+            status, _ = other.call(HELLO, struct.pack("<II", MAGIC, VERSION))
+            self.check("the other process's handshake", status == OK, status)
+            status, _ = other.call(RESTORE, struct.pack("<IIII", 0, 0, 1, 0) + b"not a snapshot")
+            self.check("what is not a snapshot is refused", status == INVALID_SNAPSHOT, status)
+            half = len(snapshot) // 2
+            status, _ = other.call(RESTORE, struct.pack("<IIII", 0, 0, 0, 0) + snapshot[:half])
+            self.check("the first piece is taken", status == OK, status)
+            status, _ = other.call(RUN, struct.pack("<Q", 1))
+            self.check("and makes no machine yet", status == INVALID_STATE, status)
+            status, _ = other.call(RESTORE, struct.pack("<IIII", 0, 0, 1, 0) + snapshot[half:])
+            self.check("the last piece makes the machine", status == OK, status)
+            status, _ = other.call(CREATE, struct.pack("<IIQII", 1, 100, 1, 0, 0))
+            self.check("which is the process's one machine", status == INVALID_STATE, status)
+            status, rest = other.call(RUN, struct.pack("<Q", 1000))
+            reason, _, code, _, _ = struct.unpack("<IIIIQ", rest)
+            self.check("it runs as the original would",
+                       (status, reason, code) == (OK, STOP_POWER_OFF, 7), (status, reason, code))
+            status, rest = other.call(UART_READ, struct.pack("<I", 100))
+            self.check("and prints what it would", (status, rest) == (OK, b"hi"), (status, rest))
+        finally:
+            other.kill()
+        status, rest = child.call(RUN, struct.pack("<Q", 1000))
+        reason, _, code, _, _ = struct.unpack("<IIIIQ", rest)
+        self.check("the original is as it was",
+                   (status, reason, code) == (OK, STOP_POWER_OFF, 7), (status, reason, code))
+
     # INT-OP-005, BEH-BOOT-007, BEH-SBI-001: a kernel boot with no firmware, in
     # which the machine process is the kernel's SBI.
     def boots_a_kernel(self, child):
@@ -341,7 +389,8 @@ def main():
         sys.exit(__doc__)
     tests = Tests(sys.argv[1])
     for test in (tests.handshake, tests.refuses_another_version, tests.runs_a_guest,
-                 tests.boots_a_kernel, tests.initrd_and_command_line,
+                 tests.snapshots_and_restores, tests.boots_a_kernel,
+                 tests.initrd_and_command_line,
                  tests.malformed_frames, tests.recovers_after_a_long_frame,
                  tests.stop_during_a_run, tests.closed_pipe_during_a_run,
                  tests.closed_pipe_inside_a_frame):

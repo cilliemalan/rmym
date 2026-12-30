@@ -389,7 +389,7 @@ TEST(Harts, AStopRequestStopsEveryHart) {
         EXPECT_EQ(result.reason, StopReason::budget_exhausted);
 
         std::thread stopper([&machine] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
             machine.request_stop();
         });
         result = machine.run(u64{1} << 40);

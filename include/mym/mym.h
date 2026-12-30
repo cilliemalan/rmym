@@ -48,6 +48,8 @@ typedef enum mym_status {
     MYM_ERROR_INVALID_IMAGE = 6,
     /* A virtual address does not translate: the access would fault. */
     MYM_ERROR_NOT_MAPPED = 7,
+    /* A snapshot is malformed, or holds a state no machine could be in. */
+    MYM_ERROR_INVALID_SNAPSHOT = 8,
 
     /* Not a status. Keeps the enum 32 bits wide as values are added. */
     MYM_STATUS_MAX_ENUM = 0x7fffffff
@@ -379,6 +381,43 @@ MYM_API mym_status mym_machine_set_trace(mym_machine* machine, int enabled);
  */
 MYM_API mym_status mym_machine_trace_read(mym_machine* machine, void* buffer, size_t capacity,
                                           size_t* size);
+
+/*
+ * Snapshots. A snapshot is the complete state of a machine: its
+ * configuration, its images, its harts, RAM and devices, UART bytes not yet
+ * read among them. It holds nothing derived, such as compiled code, and
+ * nothing that is the caller's and not the machine's: the trace, breakpoints
+ * and a pending mym_machine_request_stop are not in it. It is portable
+ * between hosts, and is to be read by the version of mym that wrote it.
+ *
+ * mym_machine_snapshot takes one of the machine as it is, between slices,
+ * and keeps it inside the machine, in place of whatever was left unread of an
+ * earlier one; it stores the snapshot's size in bytes in *size. The caller
+ * then collects it with mym_machine_snapshot_read, which takes its next bytes,
+ * up to `capacity` of them, and stores how many in *size: none once it has
+ * all been read, when the machine no longer holds it. Taking a snapshot does
+ * not change the machine. It fails with MYM_ERROR_INVALID_STATE after a
+ * fatal error.
+ */
+MYM_API mym_status mym_machine_snapshot(mym_machine* machine, uint64_t* size);
+MYM_API mym_status mym_machine_snapshot_read(mym_machine* machine, void* buffer, size_t capacity,
+                                             size_t* size);
+
+/*
+ * Creates a machine from a snapshot, in the state the snapshot was taken in:
+ * a machine of one hart then goes on exactly as the original would have. The
+ * snapshot says how many harts and how much RAM the machine has and what a
+ * tick is. `config` says the rest, which is no part of a machine's state: the
+ * tier policy and the JIT threads; its other fields are ignored, and NULL
+ * means the defaults.
+ *
+ * The snapshot is not trusted. One that is malformed, or holds a state no
+ * machine could be in, fails with MYM_ERROR_INVALID_SNAPSHOT, and one whose
+ * format this version of mym does not read with MYM_ERROR_UNSUPPORTED; either
+ * way nothing is created and *machine is NULL.
+ */
+MYM_API mym_status mym_machine_restore(const mym_machine_config* config, const void* snapshot,
+                                       size_t size, mym_machine** machine);
 
 #ifdef __cplusplus
 }

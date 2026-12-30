@@ -11,6 +11,7 @@ enum class ErrorCode {
     unsupported,
     invalid_image,
     not_mapped,
+    invalid_snapshot,
 };
 
 /// Thrown by the core when a request cannot be carried out. A refused request

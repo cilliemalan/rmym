@@ -108,6 +108,41 @@ mym_status Session::create(std::span<const std::uint8_t> payload) {
     return status;
 }
 
+/// A snapshot arrives in pieces, since one may be larger than a frame; the
+/// last piece says so, and the machine is then created from them all.
+mym_status Session::restore(std::span<const std::uint8_t> payload) {
+    Reader reader(payload);
+    mym_machine_config config;
+    mym_machine_config_init(&config);
+    const std::uint32_t tier_policy = reader.u32();
+    config.jit_threads = reader.u32();
+    const std::uint32_t last = reader.u32();
+    const std::uint32_t zero = reader.u32();
+    if (!reader.ok() || !fits_enum(tier_policy) || last > 1 || zero != 0) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    config.tier_policy = static_cast<mym_tier_policy>(tier_policy);
+    if (created_) {
+        return MYM_ERROR_INVALID_STATE; // INT-PROTO-009
+    }
+    const std::span<const std::uint8_t> piece = reader.rest();
+    restoring_.insert(restoring_.end(), piece.begin(), piece.end());
+    if (last == 0) {
+        return MYM_OK;
+    }
+    Bytes snapshot;
+    snapshot.swap(restoring_);
+    mym_machine* machine = nullptr;
+    const mym_status status =
+        mym_machine_restore(&config, snapshot.data(), snapshot.size(), &machine);
+    if (status == MYM_OK) {
+        const std::lock_guard lock(machine_mutex_);
+        machine_ = machine;
+        created_ = true;
+    }
+    return status;
+}
+
 Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload) {
     Reader reader(payload);
     const auto message = static_cast<Type>(type);
@@ -138,6 +173,9 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
     }
     if (message == Type::create) {
         return status_only(create(payload));
+    }
+    if (message == Type::restore) {
+        return status_only(restore(payload));
     }
     if (message == Type::request_stop) {
         return status_only(reader.complete() ? request_stop() : MYM_ERROR_INVALID_ARGUMENT);
@@ -324,8 +362,28 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
             return mym_machine_trace_read(machine, buffer, room, &size);
         });
     }
+    case Type::snapshot: {
+        if (!reader.complete()) {
+            return malformed();
+        }
+        std::uint64_t size = 0;
+        const mym_status status = mym_machine_snapshot(machine, &size);
+        Bytes reply = status_only(status);
+        Writer(reply).u64(size);
+        return reply;
+    }
+    case Type::snapshot_read: {
+        const std::uint32_t capacity = reader.u32();
+        if (!reader.complete()) {
+            return malformed();
+        }
+        return status_and_bytes(capacity, [&](void* buffer, std::size_t room, std::size_t& size) {
+            return mym_machine_snapshot_read(machine, buffer, room, &size);
+        });
+    }
     case Type::hello:
     case Type::create:
+    case Type::restore:
     case Type::request_stop:
         break; // handled above
     }

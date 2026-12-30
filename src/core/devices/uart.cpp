@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "core/devices/plic.hpp"
+#include "core/snapshot.hpp"
 
 namespace mym {
 
@@ -206,6 +207,38 @@ std::size_t Uart::take(u8* buffer, std::size_t capacity) noexcept {
         transmit_taken_ = 0;
     }
     return count;
+}
+
+void Uart::save(SnapshotWriter& out) const {
+    const std::lock_guard lock(mutex_);
+    for (const u8 value : {interrupt_enable_, fifo_control_, line_control_, modem_control_,
+                           scratch_, divisor_low_, divisor_high_}) {
+        out.byte(value);
+    }
+    out.flag(transmit_empty_pending_);
+    const std::vector<u8> received(receive_.begin(), receive_.end());
+    out.counted(received);
+    // What the guest transmitted and the frontend has not yet taken is the
+    // machine's to keep (INT-DEV-002).
+    out.counted(std::span<const u8>(transmit_).subspan(transmit_taken_));
+}
+
+void Uart::load(SnapshotReader& in) {
+    const std::lock_guard lock(mutex_);
+    // Each register holds what a write of it leaves: the writes mask them.
+    interrupt_enable_ = in.byte() & 0x0f;
+    fifo_control_ = in.byte() & fcr_enable;
+    line_control_ = in.byte();
+    modem_control_ = in.byte() & 0x1f;
+    scratch_ = in.byte();
+    divisor_low_ = in.byte();
+    divisor_high_ = in.byte();
+    transmit_empty_pending_ = in.flag();
+    const std::span<const u8> received = in.counted();
+    receive_.assign(received.begin(), received.end());
+    const std::span<const u8> transmitted = in.counted();
+    transmit_.assign(transmitted.begin(), transmitted.end());
+    transmit_taken_ = 0;
 }
 
 } // namespace mym

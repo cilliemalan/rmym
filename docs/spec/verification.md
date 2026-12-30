@@ -48,7 +48,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | BEH-SEC | 4, review | Fuzzing plus review of every guest-controlled host access. |
 | INT-GEN, INT-CFG, INT-OP, INT-RUN, INT-DEV | 1 | |
 | INT-DBG | 1, 4 | |
-| INT-SNAP | 1, 4 from milestone 4 | Snapshot round trips compared by state digest. |
+| INT-SNAP | 1, 4 | Snapshot round trips compared by state digest. |
 | INT-C | 1 | Includes the existing C99 header test. |
 | INT-PROTO, INT-CLI | 1, 5 | Protocol tests drive a real `mym serve` child. |
 | IMP-GEN, IMP-PROC | review | Build rules and CI enforce the linking rules. |
@@ -56,7 +56,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | IMP-TRACE | 1, 3 | The differential tests consume the trace. |
 | IMP-JIT, IMP-INV | 1, 4, 5 | |
 | IMP-THR | 1, 5 | Run under a thread sanitizer build. |
-| IMP-SNAP | 1 from milestone 4 | |
+| IMP-SNAP | 1 | |
 | BEH-ATOM-004 | 5 | A memory model only shows between harts: Linux on several. |
 | BEH-TIME-007 | 1, 5 | |
 | BEH-DEV-040 to 060 | 1, 5 from milestone 5 | The framebuffer, input and block devices. |

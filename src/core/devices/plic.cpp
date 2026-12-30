@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "core/hart.hpp"
+#include "core/snapshot.hpp"
 
 namespace mym {
 
@@ -140,6 +141,42 @@ bool Plic::write(Hart& /*hart*/, u64 offset, unsigned size, u64 value) {
     }
     update_lines();
     return true;
+}
+
+void Plic::save(SnapshotWriter& out) const {
+    const std::lock_guard lock(mutex_);
+    out.word(context_count_);
+    for (const u32 priority : priority_) {
+        out.word(priority);
+    }
+    out.word(levels_);
+    out.word(claimed_);
+    for (u32 context = 0; context < context_count_; ++context) {
+        out.word(enable_[context]);
+        out.word(threshold_[context]);
+    }
+}
+
+void Plic::load(SnapshotReader& in) {
+    using snapshot::require;
+    const std::lock_guard lock(mutex_);
+    require(in.word() == context_count_, "the PLIC is of another machine");
+    for (u32 source = 0; source < source_count; ++source) {
+        priority_[source] = in.word();
+        require(priority_[source] <= max_priority && (source != 0 || priority_[source] == 0),
+                "a PLIC priority is not one");
+    }
+    levels_ = in.word();
+    claimed_ = in.word();
+    require(((levels_ | claimed_) & 1) == 0, "the PLIC has a source 0");
+    for (u32 context = 0; context < context_count_; ++context) {
+        enable_[context] = in.word();
+        threshold_[context] = in.word();
+        require((enable_[context] & 1) == 0 && threshold_[context] <= max_priority,
+                "a PLIC context is not one");
+    }
+    // The lines into the harts follow from all that.
+    update_lines();
 }
 
 } // namespace mym

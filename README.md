@@ -17,7 +17,7 @@ is specified in [`docs/spec`](docs/spec); the words it uses are in
 Milestones 1 to 3 of five are implemented (see
 [`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)),
 except that the JIT of milestone 3 has a backend for x86-64 hosts only so far,
-and so is the first half of milestone 4, several harts:
+and so is milestone 4, several harts and snapshots:
 
 - An interpreter for RV64GC in M, S and U modes, with Sv39 paging, PMP and
   Sstc, and the bit-manipulation, scalar cryptography, Zfa, Zfhmin, Zcb,
@@ -44,6 +44,11 @@ and so is the first half of milestone 4, several harts:
   and remote fence extensions. A machine of one hart is deterministic; one of
   several is not, since its harts interleave as the host runs them
   ([ADR-0003](docs/adr/0003-harts-run-on-parallel-host-threads.md)).
+- Snapshots: the whole state of a machine, taken between slices, from which
+  the machine is made again on any host. A machine of one hart then goes on
+  exactly as the original would have, which is tested on every guest program
+  and on the Linux boot by restoring it every few slices and comparing state
+  digests.
 
 A stock Linux kernel boots to a shell in under a second, with stock OpenSBI or
 without.
@@ -52,9 +57,9 @@ and floating-point code at about four times
 ([`docs/spec/verification.md`](docs/spec/verification.md#benchmarks) has the
 figures).
 
-Still to come: an AArch64 backend for the JIT; snapshots (the rest of
-milestone 4); and the devices a Linux desktop needs (milestone 5): the
-framebuffer, input, block storage, networking, audio and a real-time clock.
+Still to come: an AArch64 backend for the JIT; and the devices a Linux desktop
+needs (milestone 5): the framebuffer, input, block storage, networking, audio
+and a real-time clock.
 
 ## Building
 

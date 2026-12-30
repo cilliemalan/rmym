@@ -448,6 +448,39 @@ by the end of the slice ([ADR-0003](../adr/0003-harts-run-on-parallel-host-threa
 - **IMP-SNAP-002** RAM pages that were never touched are not stored.
 - **IMP-SNAP-003** Every device model defines its own section, and a snapshot is
   taken only between slices.
+- **IMP-SNAP-004** What a snapshot holds of a hart or a device is checked as
+  it is read, by the hart or the device itself, against what it could hold:
+  a register against the values a write of it can leave, an address against
+  the memory map. Nothing read is used first and checked afterwards
+  (INT-SNAP-004).
+- **IMP-SNAP-005** A hart's software TLBs are in its section, as virtual and
+  physical pages. What they hold decides when the page tables are next
+  consulted (IMP-MEM-009), which a guest that changes its tables without a
+  fence can see, so a machine restored without them would not go on as the
+  original (INT-SNAP-003).
+
+As built, the format is in `src/core/snapshot.hpp`: a header that names the
+format's version and the mym that wrote it, then sections, each a tag, a size
+and fields of fixed widths: the configuration, the machine's own state and
+its images, one for each hart, one for each device that has state (the PLIC,
+the UART and the power device; the CLINT's is in the harts), one for each run
+of RAM that holds anything, and an end. They come in that order and a reader
+takes them in it: a section it does not expect, one longer or shorter than
+its fields, or anything after the end is refused. The format's version
+changes whenever a section's layout does, and a reader refuses any version
+but its own (INT-SNAP-002).
+
+Each part writes and reads its own section: `Hart::save` and `Hart::load`,
+the same two of each device, `Bus::save_ram` and `Bus::load_ram`, and
+`Machine::snapshot` and `Machine::restore` in `src/core/snapshot.cpp`, which
+put them in order. Restoring makes a machine from the configuration, as
+creating one does, and then loads the rest into it. RAM is written a run of
+pages at a time; a chunk that was never touched is passed over unread
+(IMP-MEM-004), and a page of zeroes is left out wherever it is.
+
+A snapshot needs nothing of what the harts ask of one another, because
+nothing is on its way between slices (IMP-THR-008), and nothing of the JIT,
+which a restored machine fills again as it runs.
 
 ## Milestones
 
@@ -456,8 +489,7 @@ hosts.
 
 Status: milestones 1, 2 and 3 are implemented, except that milestone 3 has no
 AArch64 backend yet: on an AArch64 host the interpreter runs everything
-(IMP-JIT-012). Milestone 4 is under way: several harts are implemented, and
-snapshots are not. Milestone 5 is not started.
+(IMP-JIT-012). Milestone 4 is implemented. Milestone 5 is not started.
 Kernel boot, which belongs to no milestone, is implemented.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions

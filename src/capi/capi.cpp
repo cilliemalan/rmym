@@ -6,14 +6,25 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <new>
 #include <span>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 struct mym_machine {
-    explicit mym_machine(const mym::MachineConfig& config) : machine(config) {}
+    explicit mym_machine(const mym::MachineConfig& config)
+        : owned(std::make_unique<mym::Machine>(config)), machine(*owned) {}
+    explicit mym_machine(std::unique_ptr<mym::Machine> restored)
+        : owned(std::move(restored)), machine(*owned) {}
 
-    mym::Machine machine;
+    std::unique_ptr<mym::Machine> owned;
+    mym::Machine& machine;
+    /// The snapshot last taken, from `snapshot_taken` on: what the caller
+    /// has yet to read of it (INT-DEV-001).
+    std::vector<mym::u8> snapshot;
+    std::size_t snapshot_taken = 0;
 };
 
 namespace {
@@ -30,6 +41,8 @@ mym_status status_of(mym::ErrorCode code) noexcept {
         return MYM_ERROR_INVALID_IMAGE;
     case mym::ErrorCode::not_mapped:
         return MYM_ERROR_NOT_MAPPED;
+    case mym::ErrorCode::invalid_snapshot:
+        return MYM_ERROR_INVALID_SNAPSHOT;
     }
     return MYM_ERROR_INTERNAL;
 }
@@ -104,6 +117,8 @@ const char* mym_status_string(mym_status status) {
         return "invalid image";
     case MYM_ERROR_NOT_MAPPED:
         return "address not mapped";
+    case MYM_ERROR_INVALID_SNAPSHOT:
+        return "invalid snapshot";
     case MYM_STATUS_MAX_ENUM:
         break;
     }
@@ -116,31 +131,42 @@ void mym_machine_config_init(mym_machine_config* config) {
     }
 }
 
-mym_status mym_machine_create(const mym_machine_config* config, mym_machine** out) {
-    if (out == nullptr) {
-        return MYM_ERROR_INVALID_ARGUMENT;
-    }
-    *out = nullptr;
+namespace {
 
+/// The core's configuration for a caller's, or for none. False if the
+/// caller's is not a configuration at all.
+bool to_core(const mym_machine_config* config, mym::MachineConfig& core) noexcept {
     // INT-CFG-001: take the fields the caller knows about and default the
     // rest. A caller newer than the library may only have set the fields this
     // library knows, which is all it reads.
     mym_machine_config known = default_config();
     if (config != nullptr) {
         if (config->struct_size < sizeof(config->struct_size)) {
-            return MYM_ERROR_INVALID_ARGUMENT;
+            return false;
         }
         const std::size_t size = std::min(config->struct_size, sizeof(mym_machine_config));
         std::copy_n(reinterpret_cast<const unsigned char*>(config), size,
                     reinterpret_cast<unsigned char*>(&known));
     }
-
-    mym::MachineConfig core;
     core.hart_count = known.hart_count;
     core.instructions_per_tick = known.instructions_per_tick;
     core.ram_mib = known.ram_mib;
     core.tier_policy = static_cast<mym::TierPolicy>(known.tier_policy);
     core.jit_threads = known.jit_threads;
+    return true;
+}
+
+} // namespace
+
+mym_status mym_machine_create(const mym_machine_config* config, mym_machine** out) {
+    if (out == nullptr) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    *out = nullptr;
+    mym::MachineConfig core;
+    if (!to_core(config, core)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
     return guarded([&] { *out = new mym_machine(core); });
 }
 
@@ -370,6 +396,59 @@ mym_status mym_machine_trace_read(mym_machine* machine, void* buffer, size_t cap
     }
     return guarded(
         [&] { *size = machine->machine.trace_read(static_cast<mym::u8*>(buffer), capacity); });
+}
+
+mym_status mym_machine_snapshot(mym_machine* machine, uint64_t* size) {
+    if (size != nullptr) {
+        *size = 0;
+    }
+    if (machine == nullptr || size == nullptr) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        std::vector<mym::u8> taken = machine->machine.snapshot();
+        machine->snapshot = std::move(taken);
+        machine->snapshot_taken = 0;
+        *size = machine->snapshot.size();
+    });
+}
+
+mym_status mym_machine_snapshot_read(mym_machine* machine, void* buffer, size_t capacity,
+                                     size_t* size) {
+    if (size != nullptr) {
+        *size = 0;
+    }
+    if (machine == nullptr || size == nullptr || !is_buffer(buffer, capacity)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    const std::size_t count =
+        std::min(capacity, machine->snapshot.size() - machine->snapshot_taken);
+    if (count != 0) {
+        std::copy_n(machine->snapshot.data() + machine->snapshot_taken, count,
+                    static_cast<mym::u8*>(buffer));
+    }
+    machine->snapshot_taken += count;
+    if (machine->snapshot_taken == machine->snapshot.size()) {
+        // All read: the machine no longer holds it.
+        std::vector<mym::u8>().swap(machine->snapshot);
+        machine->snapshot_taken = 0;
+    }
+    *size = count;
+    return MYM_OK;
+}
+
+mym_status mym_machine_restore(const mym_machine_config* config, const void* snapshot, size_t size,
+                               mym_machine** out) {
+    if (out == nullptr) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    *out = nullptr;
+    mym::MachineConfig core;
+    if (snapshot == nullptr || !to_core(config, core)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded(
+        [&] { *out = new mym_machine(mym::Machine::restore(bytes_of(snapshot, size), core)); });
 }
 
 // The constants of mym.h that restate the core's.

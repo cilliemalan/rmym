@@ -55,6 +55,7 @@ TEST(CApi, DescribesStatuses) {
     EXPECT_STREQ(mym_status_string(MYM_ERROR_UNSUPPORTED), "unsupported");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_INVALID_IMAGE), "invalid image");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_NOT_MAPPED), "address not mapped");
+    EXPECT_STREQ(mym_status_string(MYM_ERROR_INVALID_SNAPSHOT), "invalid snapshot");
 }
 
 TEST(CApi, DescribesUnknownStatus) {
@@ -72,6 +73,8 @@ TEST(CApi, StatusAndStopReasonValuesAreStable) {
     EXPECT_EQ(MYM_ERROR_INVALID_STATE, 4);
     EXPECT_EQ(MYM_ERROR_UNSUPPORTED, 5);
     EXPECT_EQ(MYM_ERROR_INVALID_IMAGE, 6);
+    EXPECT_EQ(MYM_ERROR_NOT_MAPPED, 7);
+    EXPECT_EQ(MYM_ERROR_INVALID_SNAPSHOT, 8);
     EXPECT_EQ(MYM_STOP_BUDGET_EXHAUSTED, 0);
     EXPECT_EQ(MYM_STOP_IDLE, 1);
     EXPECT_EQ(MYM_STOP_BREAKPOINT, 2);
@@ -467,6 +470,111 @@ TEST(CApi, Translate) {
               MYM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(mym_machine_translate(nullptr, 0, ram_base, MYM_ACCESS_READ, &physical),
               MYM_ERROR_INVALID_ARGUMENT);
+}
+
+// INT-SNAP-001, INT-SNAP-003, INT-SNAP-005, INT-DEV-001, VER-UNIT-003: a snapshot is taken
+// into the machine and collected from it in pieces, and a machine created
+// from it is the machine it was taken of.
+TEST(CApi, SnapshotAndRestore) {
+    CMachine m;
+    m.load({addi(s0, s0, 1), jal(zero, -4)});
+    mym_run_result result;
+    ASSERT_EQ(mym_machine_run(m.machine, 10, &result), MYM_OK);
+
+    uint64_t size = 0;
+    ASSERT_EQ(mym_machine_snapshot(m.machine, &size), MYM_OK);
+    ASSERT_GT(size, 64u);
+    // Collected a piece at a time; then there is no more of it.
+    std::vector<mym::u8> snapshot;
+    for (;;) {
+        mym::u8 piece[1000];
+        size_t taken = 0;
+        ASSERT_EQ(mym_machine_snapshot_read(m.machine, piece, sizeof(piece), &taken), MYM_OK);
+        if (taken == 0) {
+            break;
+        }
+        snapshot.insert(snapshot.end(), piece, piece + taken);
+    }
+    EXPECT_EQ(snapshot.size(), size);
+    // Taking one did not change the machine, and a second is the same.
+    uint64_t again = 0;
+    ASSERT_EQ(mym_machine_snapshot(m.machine, &again), MYM_OK);
+    EXPECT_EQ(again, size);
+    size_t none = 1;
+    EXPECT_EQ(mym_machine_snapshot_read(m.machine, nullptr, 0, &none), MYM_OK);
+    EXPECT_EQ(none, 0u);
+
+    // The copy has the original's RAM size, which is not the default, and
+    // goes on where the original was.
+    mym_machine* copy = nullptr;
+    ASSERT_EQ(mym_machine_restore(nullptr, snapshot.data(), snapshot.size(), &copy), MYM_OK);
+    ASSERT_NE(copy, nullptr);
+    uint64_t original_count = 0;
+    uint64_t copied_count = 0;
+    ASSERT_EQ(mym_machine_run(m.machine, 10, &result), MYM_OK);
+    ASSERT_EQ(mym_machine_run(copy, 10, &result), MYM_OK);
+    EXPECT_EQ(mym_machine_read_register(m.machine, 0, s0, &original_count), MYM_OK);
+    EXPECT_EQ(mym_machine_read_register(copy, 0, s0, &copied_count), MYM_OK);
+    EXPECT_EQ(copied_count, original_count);
+    EXPECT_EQ(copied_count, 1000u);
+    mym::u8 byte = 0;
+    EXPECT_EQ(mym_machine_read_memory(copy, ram_base + (1u << 20), &byte, 1),
+              MYM_ERROR_INVALID_ARGUMENT)
+        << "it has 1 MiB";
+    mym_machine_destroy(copy);
+
+    // The configuration says what tier runs it, and nothing else.
+    mym_machine_config config;
+    mym_machine_config_init(&config);
+    config.ram_mib = 0; // not looked at
+    config.tier_policy = MYM_TIER_INTERPRETER_ONLY;
+    ASSERT_EQ(mym_machine_restore(&config, snapshot.data(), snapshot.size(), &copy), MYM_OK);
+    mym_machine_destroy(copy);
+}
+
+// INT-SNAP-002, INT-SNAP-004, INT-C-004: what is not a snapshot this mym
+// reads is refused, with nothing created.
+TEST(CApi, RestoreRefusesWhatIsNotASnapshot) {
+    CMachine m;
+    uint64_t size = 0;
+    ASSERT_EQ(mym_machine_snapshot(m.machine, &size), MYM_OK);
+    std::vector<mym::u8> snapshot(size);
+    size_t taken = 0;
+    ASSERT_EQ(mym_machine_snapshot_read(m.machine, snapshot.data(), snapshot.size(), &taken),
+              MYM_OK);
+    ASSERT_EQ(taken, size);
+
+    static char marker;
+    const auto restore = [&](const void* data, size_t length) {
+        auto* machine = reinterpret_cast<mym_machine*>(&marker);
+        const mym_status status = mym_machine_restore(nullptr, data, length, &machine);
+        EXPECT_EQ(machine, nullptr) << "nothing is created";
+        return status;
+    };
+    EXPECT_EQ(restore(snapshot.data(), snapshot.size() - 1), MYM_ERROR_INVALID_SNAPSHOT);
+    EXPECT_EQ(restore("not a snapshot at all", 21), MYM_ERROR_INVALID_SNAPSHOT);
+    EXPECT_EQ(restore(snapshot.data(), 0), MYM_ERROR_INVALID_SNAPSHOT);
+    EXPECT_EQ(restore(nullptr, 0), MYM_ERROR_INVALID_ARGUMENT);
+    snapshot[8] ^= 0xff; // the format version
+    EXPECT_EQ(restore(snapshot.data(), snapshot.size()), MYM_ERROR_UNSUPPORTED);
+    snapshot[8] ^= 0xff;
+
+    EXPECT_EQ(mym_machine_restore(nullptr, snapshot.data(), snapshot.size(), nullptr),
+              MYM_ERROR_INVALID_ARGUMENT);
+    mym_machine_config config;
+    mym_machine_config_init(&config);
+    config.struct_size = 1;
+    mym_machine* machine = nullptr;
+    EXPECT_EQ(mym_machine_restore(&config, snapshot.data(), snapshot.size(), &machine),
+              MYM_ERROR_INVALID_ARGUMENT);
+
+    EXPECT_EQ(mym_machine_snapshot(nullptr, &size), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_snapshot(m.machine, nullptr), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_snapshot_read(nullptr, snapshot.data(), 1, &taken),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_snapshot_read(m.machine, snapshot.data(), 1, nullptr),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_snapshot_read(m.machine, nullptr, 1, &taken), MYM_ERROR_INVALID_ARGUMENT);
 }
 
 // INT-DBG-004, INT-DBG-009: the layout of a trace record, as mym.h documents it.

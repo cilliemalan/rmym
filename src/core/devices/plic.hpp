@@ -25,6 +25,8 @@ public:
     bool read(Hart& hart, u64 offset, unsigned size, u64& value) override;
     bool write(Hart& hart, u64 offset, unsigned size, u64 value) override;
     void reset() override;
+    void save(SnapshotWriter& out) const override;
+    void load(SnapshotReader& in) override;
 
     /// Sets the level of a source's interrupt line. Safe from any thread.
     void set_level(u32 source, bool high);
@@ -38,7 +40,7 @@ private:
 
     Hart* harts_;
     u32 context_count_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     u32 priority_[source_count] = {};
     /// One bit per source: the level of its line, and whether its interrupt
     /// has been claimed and not yet completed.

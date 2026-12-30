@@ -34,6 +34,7 @@ add_executable(mymtest
     random_program.hpp
     rvc_test.cpp
     sbi_test.cpp
+    snapshot_test.cpp
     trace_test.cpp
     version_test.cpp
     "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp"

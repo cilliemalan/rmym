@@ -346,6 +346,72 @@ TEST(Session, TakesAnInitrdAndACommandLine) {
     EXPECT_NE(contents.find(text + '\0'), std::string::npos);
 }
 
+// INT-GEN-001, INT-PROTO-010, INT-PROTO-011, INT-SNAP-001: a snapshot is
+// taken and collected by one machine process and given to another, in
+// pieces each way, and the other's machine goes on as the first's would.
+TEST(Session, SnapshotsAndRestores) {
+    Ready ready;
+    Session& session = ready.session;
+    const Bytes program = {0x13, 0x04, 0x14, 0x00, 0x6f, 0xf0, 0xdf, 0xff}; // count in s0
+    ASSERT_EQ(status(session, Type::load_raw, Payload().u64(ram_base).raw(program)), MYM_OK);
+    ASSERT_EQ(status(session, Type::run, Payload().u64(10)), MYM_OK);
+
+    EXPECT_EQ(status(session, Type::snapshot, Payload().u32(0)), MYM_ERROR_INVALID_ARGUMENT);
+    Bytes reply = send(session, Type::snapshot);
+    ASSERT_EQ(status_of(reply), MYM_OK);
+    ASSERT_EQ(reply.size(), 12u);
+    const auto size = protocol::load<std::uint64_t>(reply.data() + 4);
+    Bytes snapshot;
+    for (;;) {
+        reply = send(session, Type::snapshot_read, Payload().u32(777));
+        ASSERT_EQ(status_of(reply), MYM_OK);
+        if (reply.size() == 4) {
+            break;
+        }
+        snapshot.insert(snapshot.end(), reply.begin() + 4, reply.end());
+    }
+    EXPECT_EQ(snapshot.size(), size);
+
+    Session other;
+    const auto piece = [&](std::size_t from, std::size_t to, std::uint32_t last) {
+        return std::move(Payload()
+                             .u32(MYM_TIER_INTERPRETER_ONLY)
+                             .u32(0)
+                             .u32(last)
+                             .u32(0)
+                             .raw(Bytes(snapshot.begin() + static_cast<std::ptrdiff_t>(from),
+                                        snapshot.begin() + static_cast<std::ptrdiff_t>(to))));
+    };
+    EXPECT_EQ(status(other, Type::restore, piece(0, 100, 0)), MYM_ERROR_INVALID_STATE)
+        << "before the handshake";
+    ASSERT_EQ(status(other, Type::hello, hello()), MYM_OK);
+    EXPECT_EQ(status(other, Type::restore, Payload().u32(0).u32(0)), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(status(other, Type::restore, Payload().u32(0).u32(0).u32(2).u32(0)),
+              MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(status(other, Type::restore, piece(0, 100, 0)), MYM_OK);
+    EXPECT_EQ(status(other, Type::run, Payload().u64(1)), MYM_ERROR_INVALID_STATE)
+        << "there is no machine until the last piece";
+    ASSERT_EQ(status(other, Type::restore, piece(100, snapshot.size(), 1)), MYM_OK);
+    EXPECT_EQ(status(other, Type::restore, piece(0, snapshot.size(), 1)), MYM_ERROR_INVALID_STATE)
+        << "INT-PROTO-009";
+    EXPECT_EQ(status(other, Type::create, small_machine()), MYM_ERROR_INVALID_STATE);
+
+    for (Session* each : {&session, &other}) {
+        ASSERT_EQ(status(*each, Type::run, Payload().u64(10)), MYM_OK);
+        reply = send(*each, Type::read_register, Payload().u32(0).u32(8));
+        ASSERT_EQ(status_of(reply), MYM_OK);
+        EXPECT_EQ(protocol::load<std::uint64_t>(reply.data() + 4), 1000u);
+    }
+
+    // What is not a snapshot makes no machine, and another may be tried.
+    Session third;
+    ASSERT_EQ(status(third, Type::hello, hello()), MYM_OK);
+    EXPECT_EQ(status(third, Type::restore,
+                     Payload().u32(MYM_TIER_AUTO).u32(0).u32(1).u32(0).raw(program)),
+              MYM_ERROR_INVALID_SNAPSHOT);
+    EXPECT_EQ(status(third, Type::restore, piece(0, snapshot.size(), 1)), MYM_OK);
+}
+
 // INT-PROTO-007: an unknown type or a malformed payload is an error reply.
 TEST(Session, AnswersEveryMalformedRequestWithAnError) {
     Ready ready;
@@ -363,7 +429,8 @@ TEST(Session, AnswersEveryMalformedRequestWithAnError) {
         {Type::write_register, 16},    {Type::read_csr, 8},   {Type::write_csr, 16},
         {Type::read_memory, 12},       {Type::translate, 16}, {Type::add_breakpoint, 16},
         {Type::remove_breakpoint, 16}, {Type::step, 4},       {Type::set_trace, 4},
-        {Type::trace_read, 4},         {Type::destroy, 0},
+        {Type::trace_read, 4},         {Type::destroy, 0},    {Type::snapshot, 0},
+        {Type::snapshot_read, 4},
     };
     for (const auto& [type, size] : fixed) {
         for (const std::size_t wrong : {size - 1, size + 1}) {

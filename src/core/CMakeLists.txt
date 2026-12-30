@@ -74,6 +74,8 @@ add_library(mymcore STATIC
     tier.cpp
     sbi.cpp
     sbi.hpp
+    snapshot.cpp
+    snapshot.hpp
     version.hpp
     ${MYM_HOST_SOURCES}
     "${CMAKE_CURRENT_BINARY_DIR}/version.cpp")

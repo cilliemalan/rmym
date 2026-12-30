@@ -21,6 +21,8 @@ public:
     bool read(Hart& hart, u64 offset, unsigned size, u64& value) override;
     bool write(Hart& hart, u64 offset, unsigned size, u64 value) override;
     void reset() override;
+    void save(SnapshotWriter& out) const override;
+    void load(SnapshotReader& in) override;
 
     /// Makes a request on the guest's behalf, as its write to the device
     /// would, and ends the hart's burst. The first request stands.

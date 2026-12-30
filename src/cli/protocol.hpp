@@ -54,10 +54,13 @@ enum class Type : std::uint16_t {
     load_initrd = 24,
     set_command_line = 25,
     load_kernel = 26,
+    snapshot = 27,
+    snapshot_read = 28,
+    restore = 29,
 };
 
 /// The last message type there is.
-inline constexpr Type last_type = Type::load_kernel;
+inline constexpr Type last_type = Type::restore;
 
 struct Header {
     std::uint32_t length = 0;

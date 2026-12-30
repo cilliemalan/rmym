@@ -988,7 +988,7 @@ TEST(Jit, IndirectJumpsFindCompiledCode) {
     };
     program.resize(0x80 / 4, nop());
     for (int routine = 0; routine < 4; ++routine) {
-        program.push_back(addi(a0, a0, 1 << (3 * routine)));
+        program.push_back(addi(a0, a0, mym::i64{1} << (3 * routine)));
         program.push_back(jalr(zero, ra, 0));
         program.push_back(nop());
         program.push_back(nop());

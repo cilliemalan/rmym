@@ -27,6 +27,8 @@ class Jit;
 
 class Sbi;
 class Hart;
+class SnapshotReader;
+class SnapshotWriter;
 
 /// Held by whoever writes guest RAM that compiled code may have been made
 /// from, until the write is done (Hart::note_write).
@@ -453,12 +455,7 @@ inline u8* host_address(u64 address_plus_addend) noexcept {
 
 /// One hart: its state and the interpreter that advances it.
 ///
-/// Aligned so that no two harts of a machine share a cache line, which pads
-/// it: that is the point, and nothing to warn of.
-#if defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4324)
-#endif
+/// Aligned so that no two harts of a machine share a cache line.
 class alignas(64) Hart : public HartState {
 public:
     /// A store an instruction made, as the trace reports it.
@@ -513,6 +510,17 @@ public:
     }
     /// The same, for a write in several parts: one `held` for them all.
     void note_write(RamWrite& held, u64 physical, u64 length);
+
+    /// Writes the hart's state as the fields of a snapshot's section
+    /// (INT-SNAP-001): everything that decides what the hart does next, the
+    /// software TLBs among it, since what they hold decides when the page
+    /// tables are next consulted. Nothing that is only derived, or that only
+    /// decides how fast the hart runs.
+    void save(SnapshotWriter& out) const;
+
+    /// Reads what save wrote. Refuses, with Error(invalid_snapshot), a state
+    /// no hart could be in: a snapshot is untrusted (INT-SNAP-004).
+    void load(SnapshotReader& in);
 
     /// Makes the hart one of a machine's several, which it then reaches
     /// through `group`. The group must outlive the hart's use of it.
@@ -834,8 +842,5 @@ private:
     /// How often execution has arrived at an address, by a hash of it.
     u16 heat_[heat_entries] = {};
 };
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#endif
 
 } // namespace mym

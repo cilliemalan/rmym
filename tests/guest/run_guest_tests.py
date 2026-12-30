@@ -17,7 +17,10 @@ the same digest (VER-TIER-001, VER-TIER-002), and it must be the one in the
 file, which --write-digests writes instead: a file written on one host and
 checked on the others is the comparison between hosts (VER-DET-001). Programs
 that compute in floating point are compared only with a file written on a
-host of the same architecture (VER-DET-002).
+host of the same architecture (VER-DET-002). Each program is then run once
+more with the machine replaced every few slices by one restored from a
+snapshot of it, which must give the same digest again (INT-SNAP-003,
+VER-DET-003).
 """
 
 import argparse
@@ -46,6 +49,9 @@ SPIKE_ARGS = [
     "--log-commits",
 ]
 TIMEOUT = 120
+# How many slices pass between one snapshot and the next, where a run is to
+# be snapshotted and restored on its way.
+SNAPSHOT_EVERY = 5
 # The programs whose results depend on the best-effort parts of floating point
 # (BEH-FP-005): the suites of F, D, Zfa and Zfhmin, and mym's own for them.
 FLOATING_POINT = re.compile(r"rv64u(f|d|zfa|zfh)-|mym-p-(fcvt_edges|zfa_zfhmin)$")
@@ -99,13 +105,19 @@ def tier_options(tier):
     return ["--tier", tier] + (["--jit-threshold", "1"] if tier == "auto" else [])
 
 
-def take_digest(args, guest, tier):
-    """Returns (digest, problem) of one program under one tier policy."""
-    ran = subprocess.run([args.harness, "digest", str(guest), *tier_options(tier)],
-                         capture_output=True, text=True, timeout=TIMEOUT)
+def take_digest(args, guest, tier, snapshots=False):
+    """Returns (digest, problem) of one program under one tier policy; with
+    `snapshots`, of a run in which the machine is replaced, every few slices,
+    by one made from a snapshot of it."""
+    command = [args.harness, "digest", str(guest), *tier_options(tier)]
+    what = f"digest under {tier}"
+    if snapshots:
+        command += ["--snapshot-every", str(SNAPSHOT_EVERY)]
+        what += " with snapshots"
+    ran = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
     found = re.search(r"digest=([0-9a-f]{16})", ran.stdout)
     if ran.returncode != 0 or not found:
-        return None, f"digest under {tier}: " + (ran.stderr.strip() or ran.stdout.strip())
+        return None, f"{what}: " + (ran.stderr.strip() or ran.stdout.strip())
     return found[1], None
 
 
@@ -129,6 +141,14 @@ def check(args, guest, what_excluded, ignored_csrs):
                 if digest is not None and taken != digest:
                     return name, f"digest under {tier} is {taken}, under {args.tier[0]} {digest}", None
                 digest = taken
+            # INT-SNAP-003, VER-DET-003: and the same again where the machine
+            # is snapshotted and restored on the way, under the last policy,
+            # which is the one that has most beside the machine's state.
+            taken, problem = take_digest(args, guest, args.tier[-1], snapshots=True)
+            if problem:
+                return name, problem, None
+            if taken != digest:
+                return name, f"digest with snapshots is {taken}, without {digest}", None
 
         if what_excluded == "diff" or args.no_diff:
             return name, None, digest

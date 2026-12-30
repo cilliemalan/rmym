@@ -1,10 +1,9 @@
 # mym
 
-RISC-V machine emulator in C++20. Milestones 1 to 3 of 5 are implemented, and
-the first half of milestone 4: an RV64GC interpreter with M, S and U modes,
-Sv39 and PMP, its first devices, the C API, `mym run` and `mym serve`, a JIT,
-which has a backend for x86-64 hosts only so far, and several harts, each on
-a host thread of its own. Snapshots, the rest of milestone 4, are not started.
+RISC-V machine emulator in C++20. Milestones 1 to 4 of 5 are implemented: an
+RV64GC interpreter with M, S and U modes, Sv39 and PMP, its first devices, the
+C API, `mym run` and `mym serve`, a JIT, which has a backend for x86-64 hosts
+only so far, several harts, each on a host thread of its own, and snapshots.
 It boots Linux, under OpenSBI (a firmware boot) or from the kernel alone, by
 an SBI of its own (a kernel boot, `src/core/sbi.cpp`). See `README.md` for the
 layout and build presets.
@@ -49,7 +48,9 @@ the decoder, the interpreter's loop or the JIT, also run the benchmarks
 (`tests/guest/bench/run_benchmarks.py`, on a release build): the loop is
 measured, and must not get slower. The Linux boot test is in
 `tests/guest/linux`; run it after a change to the privileged architecture, a
-device, the SBI or how a kernel is loaded. After a change to anything the
+device, the SBI or how a kernel is loaded. After a change to what a hart, a
+device or the machine keeps, run the guest tests with `--digests`, which also
+snapshot and restore each machine on its way. After a change to anything the
 harts of a machine share, or to how they wait for one another, also run
 `mymtest` from the `tsan` preset (`setarch -R ./build/tsan/bin/mymtest`), and
 its `Harts*` tests a few hundred times over (`--gtest_repeat`): what goes
@@ -134,6 +135,14 @@ wrong between harts goes wrong rarely.
   machine carries out; it is never done under a running hart.
 - Unit tests of several harts share guest memory through atomic instructions
   only, so that the thread sanitizer reports mym's races and not the guest's.
+- State that decides what a guest does next is in the snapshot: a field added
+  to a hart, a device or the machine is added to its `save` and `load`
+  (`src/core/snapshot.hpp` has the format), `snapshot::format_version` is
+  raised, and if a frontend can see it, it is added to `Machine::digest` too.
+  What is derived, or only decides how fast a guest runs, stays out.
+- A snapshot is untrusted. `load` checks every value it reads against what
+  the hart or device could hold before it is used (IMP-SNAP-004), and reads
+  only through `SnapshotReader`.
 - Only `src/core/jit/backend_<architecture>.cpp` includes asmjit or knows a
   host instruction. The assembler library's allocator, Builder and Compiler
   are not used (ADR-0007).

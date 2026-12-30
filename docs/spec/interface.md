@@ -51,10 +51,10 @@ Names are the C functions; each takes the machine as its first argument and
 returns a `mym_status` unless noted. `mym.h` is the reference for arguments and
 for what each status means.
 
-Implemented so far (milestones 1 and 2, and kernel boot): lifecycle, running,
-the UART, registers, CSRs, memory, translation, breakpoints, single-stepping
-and the trace. Still to come: snapshots in milestone 4, and the input device
-and the framebuffer in milestone 5.
+Implemented so far (milestones 1, 2 and 4, and kernel boot): lifecycle,
+running, the UART, registers, CSRs, memory, translation, breakpoints,
+single-stepping, the trace and snapshots. Still to come: the input device and
+the framebuffer in milestone 5.
 
 ### Lifecycle
 
@@ -183,11 +183,18 @@ and the framebuffer in milestone 5.
 
 | Operation | Purpose |
 |---|---|
-| `mym_machine_snapshot` | Serialise the complete machine state. |
-| `mym_machine_restore` | Create a machine from a **snapshot**. |
+| `mym_machine_snapshot` | Serialise the complete machine state, into the machine. |
+| `mym_machine_snapshot_read` | Take the next bytes of the **snapshot** last taken. |
+| `mym_machine_restore` | Create a machine from a snapshot. |
 
 - **INT-SNAP-001** A snapshot contains the configuration and all state of
-  harts, RAM and devices, and nothing derived, such as compiled code.
+  harts, RAM and devices, and nothing derived, such as compiled code. The
+  state of a machine includes what it loads again at a reset, its images, and
+  whatever of a device the frontend has not yet collected, such as UART
+  output. It does not include what is the frontend's and not the machine's:
+  the trace and its unread records, breakpoints, and a stop that was
+  requested. Nor does it include the host's choices, the tier policy and the
+  JIT threads, which whoever restores it makes again.
 - **INT-SNAP-002** A snapshot must be portable across host operating systems
   and architectures. It states the mym version that wrote it; restore is
   guaranteed only for the same version and must cleanly refuse any other it
@@ -195,7 +202,14 @@ and the framebuffer in milestone 5.
 - **INT-SNAP-003** A one-hart machine restored from a snapshot must continue
   exactly as the original would have (BEH-DET-002).
 - **INT-SNAP-004** A snapshot is untrusted input. A malformed one must be
-  refused without undefined behaviour.
+  refused without undefined behaviour, and so must one that is well formed
+  and describes a state no machine could be in.
+- **INT-SNAP-005** A snapshot is taken between slices, in any state but after
+  a fatal error, and taking one changes nothing of the machine. It
+  accumulates inside the machine like any other output (INT-DEV-001): the
+  caller is told its size and collects it in as many pieces as it likes, and
+  once it has all of it the machine holds it no longer. A second snapshot
+  replaces what was left of the first.
 
 ## C API rules
 
@@ -298,6 +312,15 @@ zeroes for fixed fields, and no bytes.
 | 24 | Load initrd | `mym_machine_load_initrd` | bytes | |
 | 25 | Set command line | `mym_machine_set_command_line` | bytes: the text, with no NUL | |
 | 26 | Load kernel | `mym_machine_load_kernel` | bytes | |
+| 27 | Snapshot | `mym_machine_snapshot` | | size 64 |
+| 28 | Snapshot read | `mym_machine_snapshot_read` | capacity 32 | bytes |
+| 29 | Restore | `mym_machine_restore` | tier policy 32, JIT threads 32, last 32, zero 32, bytes | |
+
+A snapshot may be larger than a frame, so Restore takes it in pieces
+(INT-PROTO-011): each request carries the next bytes of it, and the one whose
+`last` is 1 creates the machine from them all, as `mym_machine_restore` does
+from the whole. Until then there is no machine. Like Create it succeeds once
+(INT-PROTO-009), and a machine process has one or the other.
 
 `mym_version` is answered by the handshake. `mym_status_string` and
 `mym_machine_config_init` operate on no machine and have no request: a

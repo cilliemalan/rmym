@@ -35,6 +35,7 @@
 //   mymharness digest <elf> [--raw <address>=<file>]... [--seed <n>]
 //                     [--per-tick <n>] [--max-instructions <n>] [--ticks <n>]
 //                     [--memory-every <n>] [--trail] [--kernel-boot]
+//                     [--snapshot-every <n>]
 //       Runs a guest in slices of varied and awkward lengths, some of them
 //       single steps, and prints a digest of the machine's state at every
 //       slice boundary and of everything it printed, as
@@ -48,7 +49,15 @@
 //       --memory-every. --trail also prints each boundary, which is how the
 //       first one that differs between two runs is found. With --kernel-boot
 //       the file is a kernel, booted with no firmware (BEH-BOOT-007), and
-//       --ticks is needed, since such a guest has no other way to end.
+//       --ticks is needed, since such a guest has no other way to end. With
+//       --snapshot-every, the machine is replaced at every <n>th boundary by
+//       one made from a snapshot of it, which must change no digest
+//       (INT-SNAP-003, VER-DET-003).
+//
+//   mymharness snapshot <elf> <file> [--ticks <n>]
+//       Runs a guest for <n> ticks (default 10) and writes a snapshot of the
+//       machine to the file: a seed for the fuzzing of the snapshot reader
+//       (VER-FUZZ-001).
 //
 //   mymharness random [--seeds <n>] [--first <n>] [--words <n>] [--ticks <n>]
 //       Makes <n> random programs (default 200), of valid and invalid
@@ -87,6 +96,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -672,6 +682,32 @@ int bench(const mym::MachineConfig& config, const std::string& elf_path,
     return exit_pass;
 }
 
+// --- snapshot -----------------------------------------------------------------
+
+int snapshot(const mym::MachineConfig& config, const std::string& elf_path,
+             const std::string& out_path, u64 ticks) {
+    const auto elf = read_file(elf_path);
+    if (!elf) {
+        std::fprintf(stderr, "cannot read %s\n", elf_path.c_str());
+        return exit_usage;
+    }
+    // As little RAM as a machine may have: a seed is to be small.
+    mym::MachineConfig small = config;
+    small.ram_mib = mym::platform::min_ram_mib;
+    mym::Machine machine(small);
+    machine.load_elf(*elf);
+    machine.run(ticks);
+    const std::vector<u8> bytes = machine.snapshot();
+    std::ofstream out(out_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    if (!out) {
+        std::fprintf(stderr, "cannot write %s\n", out_path.c_str());
+        return exit_usage;
+    }
+    return exit_pass;
+}
+
 // --- digest -------------------------------------------------------------------
 
 /// The lengths of the slices of a digest run: short and long, prime and
@@ -716,6 +752,9 @@ struct DigestOptions {
     /// The file is a kernel, to be booted with no firmware (BEH-BOOT-007),
     /// and not an ELF.
     bool kernel_boot = false;
+    /// At every this-many-th boundary the machine is replaced by one made
+    /// from a snapshot of it; 0 for never.
+    u64 snapshot_every = 0;
 };
 
 int digest(const mym::MachineConfig& config, const std::string& elf_path,
@@ -727,11 +766,12 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
         return exit_usage;
     }
     const auto tohost = options.kernel_boot ? std::nullopt : find_symbol(*elf, "tohost");
-    mym::Machine machine(config);
+    // Replaced, with --snapshot-every, by the machine its snapshot makes.
+    std::unique_ptr<mym::Machine> machine = std::make_unique<mym::Machine>(config);
     if (options.kernel_boot) {
-        machine.load_kernel(*elf);
+        machine->load_kernel(*elf);
     } else {
-        machine.load_elf(*elf);
+        machine->load_elf(*elf);
     }
     for (const auto& [address, path] : raw_images) {
         const auto bytes = read_file(path);
@@ -739,7 +779,7 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
             std::fprintf(stderr, "cannot read %s\n", path.c_str());
             return exit_usage;
         }
-        machine.load_raw(address, *bytes);
+        machine->load_raw(address, *bytes);
     }
 
     SliceSchedule schedule(options.seed);
@@ -749,13 +789,13 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
     u64 remaining = options.ticks.value_or(~u64{0});
     bool passed = false;
     while (!passed) {
-        if (machine.hart(0).retired() >= options.max_instructions) {
+        if (machine->hart(0).retired() >= options.max_instructions) {
             std::fprintf(stderr, "%s: no result after %" PRIu64 " instructions\n", elf_path.c_str(),
                          options.max_instructions);
             return exit_fail;
         }
         const u64 ticks = std::min(schedule.next(), remaining);
-        const mym::RunResult result = ticks == 0 ? machine.step(0) : machine.run(ticks);
+        const mym::RunResult result = ticks == 0 ? machine->step(0) : machine->run(ticks);
         ++slices;
         remaining -= result.ticks;
         passed = remaining == 0;
@@ -765,16 +805,16 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
         chain.add(static_cast<u64>(result.reason));
         chain.add(result.ticks);
         for (std::size_t count = 0;
-             (count = machine.uart_read(console.data(), console.size())) != 0;) {
+             (count = machine->uart_read(console.data(), console.size())) != 0;) {
             chain.add(count);
             chain.add(console.data(), count);
         }
         const bool with_memory = options.memory_every != 0 && slices % options.memory_every == 0;
-        const u64 state = machine.digest(with_memory);
+        const u64 state = machine->digest(with_memory);
         chain.add(state);
         if (options.trail) {
             std::printf("%" PRIu64 " clock=%" PRIu64 " state=%016" PRIx64 "\n", slices,
-                        machine.hart(0).clock, state);
+                        machine->hart(0).clock, state);
         }
 
         switch (result.reason) {
@@ -795,7 +835,7 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
             return exit_fail;
         }
         if (tohost && !passed) {
-            const u64 value = read_u64(machine, *tohost);
+            const u64 value = read_u64(*machine, *tohost);
             if (value == 1) {
                 passed = true;
             } else if (value != 0) {
@@ -803,10 +843,15 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
                 return exit_fail;
             }
         }
+        if (!passed && options.snapshot_every != 0 && slices % options.snapshot_every == 0) {
+            // INT-SNAP-003: the machine made from the snapshot goes on as
+            // the one it was taken of would have.
+            machine = mym::Machine::restore(machine->snapshot(), config);
+        }
     }
-    chain.add(machine.digest(true));
+    chain.add(machine->digest(true));
     std::printf("digest=%016" PRIx64 " slices=%" PRIu64 " retired=%" PRIu64 "\n", chain.value(),
-                slices, machine.hart(0).retired());
+                slices, machine->hart(0).retired());
     return exit_pass;
 }
 
@@ -853,10 +898,11 @@ int usage() {
         "       mymharness digest <elf> [--raw <address>=<file>]... [--seed <n>] [--per-tick <n>]\n"
         "                         [--kernel-boot]\n"
         "                         [--max-instructions <n>] [--ticks <n>] [--memory-every <n>]\n"
-        "                         [--trail]\n"
+        "                         [--trail] [--snapshot-every <n>]\n"
+        "       mymharness snapshot <elf> <file> [--ticks <n>]\n"
         "       mymharness random [--seeds <n>] [--first <n>] [--words <n>] [--ticks <n>]\n"
         "       mymharness tiers\n"
-        "each of the first four also takes --tier <auto|interpreter|jit> and\n"
+        "each of the first five also takes --tier <auto|interpreter|jit> and\n"
         "--jit-threshold <n>\n",
         stderr);
     return exit_usage;
@@ -998,6 +1044,13 @@ int command(CommandLine& line) {
         }
         return diff(config, line.words[1], line.words[2], ignored_csrs, strict_fp);
     }
+    if (name == "snapshot" && operands == 2) {
+        const u64 ticks = line.number("--ticks").value_or(10);
+        if (!line.valid || !line.options.empty()) {
+            return usage();
+        }
+        return snapshot(config, line.words[1], line.words[2], ticks);
+    }
     if (name == "bench" && operands == 1) {
         const auto raw_images = raw_images_of(line);
         const std::optional<u64> ticks = line.number("--ticks");
@@ -1013,6 +1066,7 @@ int command(CommandLine& line) {
         options.max_instructions =
             line.number("--max-instructions").value_or(options.max_instructions);
         options.memory_every = line.number("--memory-every").value_or(options.memory_every);
+        options.snapshot_every = line.number("--snapshot-every").value_or(options.snapshot_every);
         options.ticks = line.number("--ticks");
         options.trail = line.flag("--trail");
         options.kernel_boot = line.flag("--kernel-boot");

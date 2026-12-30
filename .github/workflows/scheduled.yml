@@ -57,12 +57,15 @@ jobs:
       - name: Configure
         run: cmake --preset fuzz
       - name: Build
-        run: cmake --build --preset fuzz --target fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_tiers
+        run: cmake --build --preset fuzz --target fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_snapshot fuzz_tiers mymharness
       - name: Fuzz
         run: |
           python3 tests/fuzz/make_seeds.py corpus
+          # A snapshot to start from is one the build itself wrote.
+          mkdir -p corpus/fuzz_snapshot
+          ./build/fuzz/bin/mymharness snapshot corpus/fuzz_elf/minimal corpus/fuzz_snapshot/guest
           mkdir findings
-          for target in fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_tiers; do
+          for target in fuzz_decode fuzz_elf fuzz_guest fuzz_protocol fuzz_snapshot fuzz_tiers; do
             mkdir -p corpus/$target
             echo "::group::$target"
             ./build/fuzz/bin/$target -max_total_time=180 -timeout=20 -print_final_stats=1 \
@@ -177,7 +180,10 @@ jobs:
       # The state digests of long runs: the Linux boot, with firmware and
       # without, and the integer and memory benchmarks. Every tier policy the
       # host has must give the same ones (VER-TIER-001), and the job below
-      # compares them between hosts (VER-DET-001).
+      # compares them between hosts (VER-DET-001). The Linux boots are then
+      # made again with the machine replaced every few dozen slices by one
+      # restored from a snapshot of it, which must change nothing
+      # (INT-SNAP-003, VER-DET-003).
       - name: State digests
         if: ${{ !cancelled() }}
         run: |
@@ -190,6 +196,12 @@ jobs:
               ./build/release/bin/mymharness digest bench-out/memory --tier $tier
             } | tee digests-$tier.txt
             diff digests-interpreter.txt digests-$tier.txt
+            {
+              ./build/release/bin/mymharness digest linux-out/fw_jump.elf --raw 0x80200000=linux-out/Image --ticks 2000000 --tier $tier --snapshot-every 37
+              ./build/release/bin/mymharness digest linux-out/Image --kernel-boot --ticks 2000000 --tier $tier --snapshot-every 37
+            } | tee snapshots-$tier.txt
+            head -n 2 digests-interpreter.txt > without-snapshots.txt
+            diff without-snapshots.txt snapshots-$tier.txt
           done
           cp digests-interpreter.txt digests.txt
       - uses: actions/upload-artifact@v7

@@ -39,11 +39,14 @@ public:
 
 private:
     mym_status create(std::span<const std::uint8_t> payload);
+    mym_status restore(std::span<const std::uint8_t> payload);
 
     bool greeted_ = false;
     bool finished_ = false;
     /// Whether a machine was ever created; it can be created only once.
     bool created_ = false;
+    /// The pieces of a snapshot received so far, for restore.
+    std::vector<std::uint8_t> restoring_;
     /// Guards the pointer, not the machine: request_stop reads it from
     /// another thread.
     std::mutex machine_mutex_;

@@ -20,6 +20,7 @@ endfunction()
 mym_fuzz_target(fuzz_decode fuzz_decode.cpp)
 mym_fuzz_target(fuzz_elf fuzz_elf.cpp)
 mym_fuzz_target(fuzz_guest fuzz_guest.cpp)
+mym_fuzz_target(fuzz_snapshot fuzz_snapshot.cpp)
 mym_fuzz_target(fuzz_tiers fuzz_tiers.cpp)
 
 # The control protocol is part of the command-line program. As in mymtest it

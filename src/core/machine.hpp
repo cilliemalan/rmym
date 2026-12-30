@@ -24,6 +24,8 @@
 
 namespace mym {
 
+class SnapshotReader;
+
 /// Which tier may execute guest code. It never affects what the guest sees
 /// (BEH-DET-001).
 enum class TierPolicy : u32 {
@@ -261,6 +263,24 @@ public:
     /// one another (BEH-DET-004). Call it between slices.
     u64 digest(bool with_memory);
 
+    /// Serialises the machine (INT-SNAP-001): its configuration, images,
+    /// harts, RAM and devices, from which restore makes a machine that goes
+    /// on as this one would. Nothing derived is in it, such as compiled
+    /// code, and nothing that is the frontend's and not the machine's: the
+    /// trace, breakpoints, a stop request. Call it between slices. Throws
+    /// Error(invalid_state) after a fatal error.
+    std::vector<u8> snapshot();
+
+    /// Makes a machine from a snapshot, which is untrusted: one that is
+    /// malformed, or holds a state no machine could be in, is refused with
+    /// Error(invalid_snapshot), and one of a format this build does not
+    /// read with Error(unsupported). The snapshot says how many harts and
+    /// how much RAM the machine has and what a tick is; `host` says the
+    /// rest, which is the host's to choose and no part of the machine's
+    /// state: the tier policy and what goes with it.
+    static std::unique_ptr<Machine> restore(std::span<const u8> snapshot,
+                                            const MachineConfig& host = {});
+
     /// Turns the instruction trace on or off. Records not yet read are kept.
     void set_trace(bool enabled);
     bool trace_enabled() const noexcept { return tracing_; }
@@ -365,6 +385,7 @@ private:
         std::atomic<u64> tell_at{~u64{0}};
     };
 
+    void load(SnapshotReader& in);
     void require_fresh() const;
     void require_fits(u64 address, u64 size) const;
     void require_hart(u32 hart) const;

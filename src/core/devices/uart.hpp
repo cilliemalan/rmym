@@ -29,6 +29,8 @@ public:
     /// Clears the registers and the receive queue. Transmitted bytes the
     /// frontend has not yet taken are kept (INT-DEV-002).
     void reset() override;
+    void save(SnapshotWriter& out) const override;
+    void load(SnapshotReader& in) override;
 
     /// Queues bytes from the frontend for the guest to receive.
     void supply(const u8* data, std::size_t size);
