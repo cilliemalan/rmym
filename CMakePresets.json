@@ -37,6 +37,16 @@
       "cacheVariables": { "MYM_SANITIZE_THREAD": "ON" }
     },
     {
+      "name": "fuzz",
+      "displayName": "Fuzzing targets, with Clang and the sanitizers",
+      "inherits": "asan",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "MYM_FUZZ": "ON"
+      }
+    },
+    {
       "name": "msvc",
       "displayName": "Debug with MSVC (run from a Visual Studio developer prompt)",
       "inherits": "debug",
@@ -52,6 +62,7 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "asan", "configurePreset": "asan" },
     { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "fuzz", "configurePreset": "fuzz" },
     { "name": "msvc", "configurePreset": "msvc" }
   ]
 }

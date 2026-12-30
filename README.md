@@ -51,6 +51,7 @@ cmake --build --preset debug
 | `release` | Optimised build |
 | `asan` | Debug with address and undefined-behaviour sanitizers (GCC/Clang) |
 | `tsan` | Debug with the thread sanitizer (GCC/Clang) |
+| `fuzz` | The fuzzing targets, with Clang and the sanitizers |
 | `msvc` | Debug with MSVC, from a Visual Studio developer prompt |
 
 To use another compiler, set `CC` and `CXX` when first configuring.
@@ -123,6 +124,7 @@ client.
 | Upstream ISA suite, differential tests against Spike, test kernel | see below |
 | riscv-arch-test | see [`tests/guest/act`](tests/guest/act/README.md) |
 | Linux boot | see [`tests/guest/linux`](tests/guest/linux/README.md) |
+| Fuzzing | `cmake --preset fuzz && cmake --build --preset fuzz`, then see [`tests/fuzz`](tests/fuzz/CMakeLists.txt) |
 | Benchmarks | `cmake --build --preset release --target mym-benchmarks`, with the guest tests configured |
 | Requirements no test cites | `python3 scripts/requirement_coverage.py` |
 

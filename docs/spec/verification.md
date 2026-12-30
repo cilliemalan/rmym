@@ -154,6 +154,9 @@ between the tier policies the build has, which `mymharness tiers` lists.
   instruction decoder, the JIT front end, the ELF loader, the snapshot reader,
   and the control-protocol decoder. A crash, hang or sanitizer report is a
   failure (BEH-SEC-001, BEH-SEC-002).
+  As built: `tests/fuzz` has the targets for the decoder, the ELF loader and
+  the control-protocol decoder, and one that runs its input as a guest. They
+  are built by the `fuzz` preset and run by the scheduled job.
 - **VER-FUZZ-002** Every failure found by a generator or fuzzer is reduced and
   added to the fixed corpus before its fix is merged.
 

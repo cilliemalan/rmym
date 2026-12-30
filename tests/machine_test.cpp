@@ -261,10 +261,10 @@ TEST(Machine, DigestFollowsTheStateOfTheHartAndOfRam) {
     // RAM: a byte anywhere counts, and zeroes written where nothing ever was
     // do not, since unused RAM is zeroes.
     const u64 far = ram_base + m.machine.bus().ram_size() / 2;
-    const u8 one[] = {1};
-    const u8 zero[] = {0};
-    EXPECT_TRUE(differs_while([&] { m.machine.write_memory(far, one); },
-                              [&] { m.machine.write_memory(far, zero); }));
+    const u8 marked[] = {1};
+    const u8 cleared[] = {0};
+    EXPECT_TRUE(differs_while([&] { m.machine.write_memory(far, marked); },
+                              [&] { m.machine.write_memory(far, cleared); }));
 }
 
 // BEH-TIME-005: WFI consumes time without retiring instructions, up to the

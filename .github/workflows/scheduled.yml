@@ -1,8 +1,8 @@
 name: Scheduled
 
 # What is too slow to build on every change, or does not gate one
-# (VER-CI-004): the Linux boot test and the benchmarks. It also runs when
-# started by hand.
+# (VER-CI-004): the Linux boot test, the benchmarks and the fuzzing runs. It
+# also runs when started by hand.
 
 on:
   schedule:
@@ -42,6 +42,40 @@ jobs:
           name: linux-guest
           path: linux-out
           retention-days: 7
+
+  # VER-FUZZ-001: each fuzzing target, for a few minutes, from its seeds.
+  fuzz:
+    name: Fuzzing
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake --preset fuzz
+      - name: Build
+        run: cmake --build --preset fuzz --target fuzz_decode fuzz_elf fuzz_guest fuzz_protocol
+      - name: Fuzz
+        run: |
+          python3 tests/fuzz/make_seeds.py corpus
+          mkdir findings
+          for target in fuzz_decode fuzz_elf fuzz_guest fuzz_protocol; do
+            echo "::group::$target"
+            ./build/fuzz/bin/$target -max_total_time=180 -timeout=20 -print_final_stats=1 \
+              -artifact_prefix="findings/$target-" corpus/$target
+            echo "::endgroup::"
+          done
+      # What a failing run found, to be reduced and added to the tests before
+      # it is fixed (VER-FUZZ-002).
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-findings
+          path: findings
+          retention-days: 30
 
   benchmark-guests:
     name: Benchmark programs
@@ -158,5 +192,5 @@ jobs:
           for host in digests/*; do
             echo "== $host"
             cat "$host/digests.txt"
-            cmp "$first/digests.txt" "$host/digests.txt"
+            diff --strip-trailing-cr "$first/digests.txt" "$host/digests.txt"
           done

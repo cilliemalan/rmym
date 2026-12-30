@@ -2,6 +2,7 @@
 // instruction a word is, for both tiers.
 
 #include "core/decode.hpp"
+#include "core/rvc.hpp"
 #include "guest_code.hpp"
 
 #include <gtest/gtest.h>
@@ -76,6 +77,17 @@ TEST(Decode, TablesAgreeWithTheReference) {
     for (int repeat = 0; repeat < 20000; ++repeat) {
         const u32 word = static_cast<u32>(random());
         ASSERT_EQ(classify(word), classify_reference(word)) << describe(word);
+    }
+}
+
+// A compressed instruction stands for a 32-bit one, so whatever it expands
+// to must be an instruction.
+TEST(Decode, EveryCompressedExpansionIsAnInstruction) {
+    for (u32 pattern = 0; pattern < 0x10000; ++pattern) {
+        const u32 expanded = mym::expand_compressed(static_cast<mym::u16>(pattern));
+        if (expanded != 0) {
+            ASSERT_NE(classify(expanded), Op::illegal) << describe(pattern);
+        }
     }
 }
 
