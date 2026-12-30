@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <type_traits>
+
 using namespace rv;
 using mym::u64;
 using mymtest::load_program;
@@ -18,6 +20,21 @@ constexpr u64 trap_handler = ram_base + 0x400;
 constexpr u32 handler_offset = 0x400;
 
 } // namespace
+
+// IMP-SEAM-001: the state the tiers share has a layout that is defined, so
+// that compiled code can address it by offset, and a hart is reached through
+// it without any adjustment. hart.hpp asserts the offsets themselves.
+static_assert(std::is_standard_layout_v<mym::HartState>);
+static_assert(std::is_base_of_v<mym::HartState, mym::Hart>);
+
+TEST(Interpreter, SharedStateIsTheHartItself) {
+    TestMachine m({li(a0, 5)});
+    mym::HartState& state = m.hart;
+    m.step(1);
+    EXPECT_EQ(state.x[a0], 5u);
+    EXPECT_EQ(state.pc, ram_base + 4);
+    EXPECT_EQ(state.clock, 1u);
+}
 
 TEST(Interpreter, ComputesWithIntegerRegisters) {
     TestMachine m(

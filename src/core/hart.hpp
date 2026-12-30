@@ -4,6 +4,7 @@
 #include <cfenv>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 #include "core/bits.hpp"
@@ -189,17 +190,17 @@ enum class Access : u8 {
 /// Zicboz).
 inline constexpr u64 cache_block_size = platform::cache_block_size;
 
-/// One hart: its architectural state and the interpreter that advances it.
+/// The state of a hart that both tiers share (IMP-SEAM-001): what the
+/// interpreter reads and writes directly, and compiled code will address by
+/// offset. It is a standard-layout structure so that those offsets are
+/// defined, and the assertions below it fix the ones that matter.
 ///
-/// The data members up to `tlb` are the hart state both tiers will share
-/// (IMP-SEAM-001); they are public because they are the interface between the
-/// tiers, the machine and the tests. Only the hart's own thread touches them
-/// while a slice runs, except `stop_at` and the external interrupt lines.
+/// Only the hart's own thread touches it while a slice runs, except `stop_at`
+/// and the external interrupt lines.
 ///
 /// Code outside the hart that changes `privilege`, `mstatus`, `satp` or the
-/// PMP registers directly must call `context_changed` afterwards.
-class Hart {
-public:
+/// PMP registers directly must call Hart::context_changed afterwards.
+struct HartState {
     /// One entry of the software TLB (IMP-MEM-001, IMP-MEM-002). A tag holds
     /// the virtual page number that may be accessed that way without the slow
     /// path, or `no_page`. The valid tags of an entry are equal.
@@ -217,18 +218,6 @@ public:
     /// data accesses use (mstatus.MPRV), or SUM then selects another TLB
     /// instead of flushing one.
     static constexpr std::size_t tlb_modes = 4;
-
-    /// A store an instruction made, as the trace reports it.
-    struct LoggedStore {
-        /// The virtual address the instruction stored to.
-        u64 address;
-        u64 value;
-        unsigned size;
-    };
-
-    Hart(u32 id, Bus& bus, u32 instructions_per_tick);
-
-    // --- Architectural state ------------------------------------------------
 
     u64 x[32] = {};
     /// Floating-point registers as raw 64-bit patterns; narrower values are
@@ -314,6 +303,30 @@ public:
     u64 reservation_value = 0;
 
     TlbEntry tlb[tlb_modes][tlb_entries];
+};
+
+static_assert(std::is_standard_layout_v<HartState>);
+static_assert(offsetof(HartState, x) == 0);
+static_assert(offsetof(HartState, f) == 32 * 8);
+static_assert(offsetof(HartState, pc) == 64 * 8);
+static_assert(offsetof(HartState, clock) == 65 * 8);
+// Compiled code reads stop_at with a plain load, as the interpreter's relaxed
+// load is.
+static_assert(sizeof(std::atomic<u64>) == sizeof(u64) && std::atomic<u64>::is_always_lock_free);
+static_assert(sizeof(HartState::TlbEntry) == 32);
+
+/// One hart: its state and the interpreter that advances it.
+class Hart : public HartState {
+public:
+    /// A store an instruction made, as the trace reports it.
+    struct LoggedStore {
+        /// The virtual address the instruction stored to.
+        u64 address;
+        u64 value;
+        unsigned size;
+    };
+
+    Hart(u32 id, Bus& bus, u32 instructions_per_tick);
 
     // --- Operations ---------------------------------------------------------
 

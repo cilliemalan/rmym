@@ -35,6 +35,9 @@ between them at any instruction boundary.
   registers, program counter, CSRs, privilege mode, reservation, pending
   interrupts, retired-instruction count, remaining slice budget) lives in one
   structure with a fixed layout that both tiers read and write directly.
+  As built it is `HartState` in `src/core/hart.hpp`, a standard-layout
+  structure that `Hart` extends, with the offsets that matter asserted at
+  compile time.
 - **IMP-SEAM-002** Compiled code may cache state in host registers inside a
   region, and must write it back before any point where the interpreter, a trap,
   or the frontend can observe the hart.
