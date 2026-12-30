@@ -150,7 +150,7 @@ jobs:
       - name: Boot Linux with the JIT forced
         if: ${{ !cancelled() }}
         run: |
-          if ./build/release/bin/mymharness tiers | grep -qx jit; then
+          if ./build/release/bin/mymharness tiers | tr -d '\r' | grep -qx jit; then
             $PYTHON tests/guest/linux/boot_test.py ./build/release/bin/mym linux-out \
               --mym-option=--tier --mym-option=jit
           fi
@@ -187,7 +187,7 @@ jobs:
       - name: State digests
         if: ${{ !cancelled() }}
         run: |
-          for tier in $(./build/release/bin/mymharness tiers); do
+          for tier in $(./build/release/bin/mymharness tiers | tr -d '\r'); do
             echo "== $tier"
             {
               ./build/release/bin/mymharness digest linux-out/fw_jump.elf --raw 0x80200000=linux-out/Image --ticks 2000000 --tier $tier
