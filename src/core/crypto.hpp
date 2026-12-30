@@ -27,22 +27,25 @@ constexpr u8 gf_multiply(u8 a, u8 b) noexcept {
 
 constexpr std::array<u8, 256> make_sbox() noexcept {
     std::array<u8, 256> box{};
-    for (unsigned value = 0; value < 256; ++value) {
-        // The multiplicative inverse (zero maps to zero), found by search,
-        // then the affine transformation.
-        u8 inverse = 0;
-        for (unsigned candidate = 1; candidate < 256 && value != 0; ++candidate) {
-            if (gf_multiply(static_cast<u8>(value), static_cast<u8>(candidate)) == 1) {
-                inverse = static_cast<u8>(candidate);
-                break;
-            }
-        }
+    // 3 generates the multiplicative group, so `p` takes every value but zero
+    // while `q` follows it as its inverse. Searching for each inverse instead
+    // takes more steps than MSVC allows a constant expression.
+    u8 p = 1;
+    u8 q = 1;
+    do {
+        p = static_cast<u8>(p ^ xtime(p)); // times 3
+        q = static_cast<u8>(q ^ (q << 1)); // divided by 3
+        q = static_cast<u8>(q ^ (q << 2));
+        q = static_cast<u8>(q ^ (q << 4));
+        q = static_cast<u8>(q ^ ((q & 0x80) != 0 ? 0x09 : 0));
+        // The affine transformation of the inverse.
         u8 result = 0x63;
         for (int rotation = 0; rotation < 5; ++rotation) {
-            result ^= std::rotl(inverse, rotation);
+            result ^= std::rotl(q, rotation);
         }
-        box[value] = result;
-    }
+        box[p] = result;
+    } while (p != 1);
+    box[0] = 0x63; // zero has no inverse and maps as if it were its own
     return box;
 }
 

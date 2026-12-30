@@ -28,7 +28,6 @@ namespace csr = mym::csr;
 namespace cause = mym::cause;
 
 constexpr u64 handler = ram_base + 0x400;
-constexpr u32 t3 = 28;
 
 u64 bits(double value) {
     return std::bit_cast<u64>(value);
@@ -120,13 +119,13 @@ TEST(Crypto, Sha256InstructionsHashAbc) {
     for (unsigned t = 0; t < 64; ++t) {
         const u32 choose = (s[4] & s[5]) ^ (~s[4] & s[6]);
         const u32 majority = (s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]);
-        const u32 t1 = s[7] + low(crypto::sha256sum1(s[4])) + choose + constants[t] + w[t];
-        const u32 t2 = low(crypto::sha256sum0(s[0])) + majority;
+        const u32 temp1 = s[7] + low(crypto::sha256sum1(s[4])) + choose + constants[t] + w[t];
+        const u32 temp2 = low(crypto::sha256sum0(s[0])) + majority;
         for (unsigned index = 7; index > 0; --index) {
             s[index] = s[index - 1];
         }
-        s[4] += t1;
-        s[0] = t1 + t2;
+        s[4] += temp1;
+        s[0] = temp1 + temp2;
     }
     EXPECT_EQ(h[0] + s[0], 0xba7816bfu);
     EXPECT_EQ(h[1] + s[1], 0x8f01cfeau);
