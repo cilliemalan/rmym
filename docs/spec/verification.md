@@ -218,9 +218,12 @@ and a code cache too small for the program.
   (BEH-BOOT-010), where the script also checks what the kernel found of mym's
   SBI and reboots through it. Both boots are handed an initrd and a command
   line, which the script looks for from inside the guest. It also confirms
-  that the framebuffer and input drivers bind once those devices exist, and,
-  once there are disks, mounts one, writes to it, and finds what it wrote
-  after a reboot and, after a commit, in the disk file. The pins, the build
+  that the framebuffer and input drivers bind once those devices exist. Each
+  boot is given a disk with an ext4 file system: the script mounts it, reads
+  a file from it and writes another, finds what it wrote after a reboot,
+  and, after the power-off has committed the disk, in the disk file, which a
+  further boot mounts read-only. A boot that does not commit must leave the
+  file as it was. The pins, the build
   and the test are in `tests/guest/linux`.
 - **VER-SYS-003** The multi-hart stress test runs guest programs built from
   compiler-generated atomics, mutexes and lock-free counters across several

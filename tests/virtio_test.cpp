@@ -7,7 +7,7 @@
 #include "core/fdt.hpp"
 #include "core/machine.hpp"
 #include "core/platform.hpp"
-#include "core/sha256.hpp"
+#include "common/sha256.hpp"
 #include "core/snapshot.hpp"
 #include "device_tree.hpp"
 #include "guest_code.hpp"

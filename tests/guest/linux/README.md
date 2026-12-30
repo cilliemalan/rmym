@@ -24,7 +24,8 @@ GCC, and no root.
 python3 tests/guest/linux/build_linux.py --work /path/to/scratch --out /path/to/out
 ```
 
-This writes `Image`, `fw_jump.elf` and `initrd.cpio` to the output directory.
+This writes `Image`, `fw_jump.elf`, `initrd.cpio` and `disk.img` to the output
+directory. The last needs `mke2fs`, of e2fsprogs.
 The first build downloads about 160 MB and takes about three minutes on 22
 cores; later ones repeat only what changed.
 
@@ -35,12 +36,18 @@ cores; later ones repeat only what changed.
   options of OpenSBI. Only the firmware boot uses it.
 - The kernel is `allnoconfig` plus `linux.config`: SMP for up to eight harts,
   the 8250 console, the PLIC, the SBI and Sstc timers, the syscon power-off,
-  and little else, so that it is small and boots quickly. The build fails if any line of
+  the virtio block device with ext4, and little else, so that it is small
+  and boots quickly. The build fails if any line of
   `linux.config` does not survive into the final configuration.
 - The initramfs is built into the kernel, so that the kernel file alone
   boots to a shell: busybox and musl from Alpine, the applet links,
   `/dev/console`, and an `/init` that mounts the usual file systems and starts
   a shell.
+- `disk.img` is a disk file of 8 MiB with an ext4 file system holding one
+  file. Each boot is given a copy of it with `--disk`; the script mounts it,
+  reads the file and writes another. The kernel boot's copy is committed at
+  the power-off, and a further, short boot then finds what was written in
+  the file.
 - `initrd.cpio` is a second initramfs of one small file. The test hands it
   over with `--initrd`, the kernel unpacks it over its own, and the script
   then finds the file, which shows that mym placed the initrd and said where.

@@ -25,6 +25,10 @@ and so is milestone 4, several harts and snapshots:
   ([`docs/spec/behaviour.md`](docs/spec/behaviour.md#instruction-set) has the
   list).
 - RAM, CLINT, PLIC, a 16550 UART, and a power and reset device.
+- Disks: up to four virtio block devices, each over a raw file of the host.
+  What the guest writes is held by the machine and reaches the file only when
+  it is committed
+  ([ADR-0010](docs/adr/0010-a-disk-is-a-raw-file-and-a-delta.md)).
 - ELF and raw image loading, and a generated device tree.
 - The C API for lifecycle, running, the UART, inspection, breakpoints and the
   instruction trace; `mym run`; and `mym serve`, which hosts a machine for
@@ -59,9 +63,8 @@ figures).
 
 Still to come: an AArch64 backend for the JIT; and the devices a Linux desktop
 needs (milestone 5): the framebuffer, input, networking, audio and a real-time
-clock. A machine already has disks, through the C API and the control
-protocol, though `mym run` cannot give it one yet; on them `mym` is to run an
-OCI container image directly
+clock. Disks are the first of those devices and are there; on them `mym` is
+to run an OCI container image directly
 ([`docs/design/disks-and-containers.md`](docs/design/disks-and-containers.md)).
 
 ## Building
@@ -126,6 +129,21 @@ machine: the 8250 console, the PLIC and the Sstc or SBI timer, and SMP if it
 is to use more than one hart. [`tests/guest/linux`](tests/guest/linux/README.md) builds
 such a kernel, with a busybox shell in it, from pinned releases, and is the
 example to start from.
+
+`--disk` gives the machine a disk: a raw file, which the guest finds as
+`/dev/vda`, and the next as `/dev/vdb`.
+
+```sh
+./build/release/bin/mym run --kernel Image --disk root.img
+./build/release/bin/mym run --kernel Image --disk root.img,ro --disk data.img,commit
+```
+
+The guest never writes the file itself. What it writes is kept in memory, up
+to `--disk-capacity` (1 GiB unless said), and is gone when `mym` exits; with
+`,commit` it is written into the file when the guest powers off, and with
+`,ro` the guest cannot write to the disk at all. A file in another format is
+converted first, for instance with `qemu-img convert -O raw`. The kernel
+needs the virtio-mmio transport and the virtio block driver.
 
 mym has no firmware of its own. A guest that brings its own, or that is
 firmware, is a **firmware boot**: every image is the guest's, and the first

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests the mym command line against a real `mym` executable (INT-CLI-001,
-INT-CLI-003, INT-CLI-004, INT-CLI-005, VER-UNIT-005; INT-GEN-002 in that the
+INT-CLI-003, INT-CLI-004, INT-CLI-005, INT-CLI-007, VER-UNIT-005; INT-GEN-002 in that the
 executable under test uses only the shared library). Guest programs are
 assembled here from instruction words, so no RISC-V toolchain is needed.
 
@@ -72,6 +72,74 @@ def jal(offset):
 
 
 WFI = 0x1050_0073
+
+S0, S1 = 8, 9
+
+
+def auipc(rd, upper):
+    return (upper << 12) | (rd << 7) | 0x17
+
+
+def add(rd, rs1, rs2):
+    return (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x33
+
+
+def bit_or(rd, rs1, rs2):
+    return (rs2 << 20) | (rs1 << 15) | (6 << 12) | (rd << 7) | 0x33
+
+
+def slli(rd, rs1, shift):
+    return i_type(shift, rs1, 1, rd, 0x13)
+
+
+# Where disk_guest keeps what it gives the disk, from the start of RAM.
+DISK_GUEST_DATA = 0x2_0000
+
+
+def disk_guest():
+    """A guest that makes one request of the disk in the first virtio-mmio
+    slot and powers off with the status the disk answered with as its exit
+    code: 0 is success, 1 an I/O error. It brings the device up with a queue
+    of eight at DISK_GUEST_DATA, where disk_guest_request has laid out the
+    request, and notifies it. The same guest as tests/guest_code.hpp has."""
+    return [
+        auipc(S1, 0x20),             # the queue
+        lui(S0, 0x10001),            # the slot
+        addi(T0, ZERO, 1), sw(T0, S0, 0x70),    # status: acknowledged
+        addi(T0, ZERO, 3), sw(T0, S0, 0x70),    # ... and a driver
+        addi(T0, ZERO, 1), sw(T0, S0, 0x24),    # the upper half of the features
+        sw(T0, S0, 0x20),                       # version 1, and nothing else
+        addi(T0, ZERO, 11), sw(T0, S0, 0x70),   # features agreed
+        sw(ZERO, S0, 0x30),                     # queue 0
+        addi(T0, ZERO, 8), sw(T0, S0, 0x38),    # of eight
+        lui(T2, 1),
+        sw(S1, S0, 0x80),                       # the descriptors
+        add(T1, S1, T2), sw(T1, S0, 0x90),      # what is available, a page on
+        add(T1, T1, T2), sw(T1, S0, 0xa0),      # what is used, a page further
+        addi(T0, ZERO, 1), sw(T0, S0, 0x44),    # ready
+        addi(T0, ZERO, 15), sw(T0, S0, 0x70),   # the driver is ready
+        sw(ZERO, S0, 0x50),                     # notify: the request is carried out
+        lui(T2, 6), add(T1, S1, T2), lbu(A0, T1, 0),    # the status
+        slli(A0, A0, 16), lui(T1, 3), addi(T1, T1, 0x333), bit_or(A0, A0, T1),
+        lui(T0, 0x100), sw(A0, T0, 0),          # power off with that code
+        jal(0),
+    ]
+
+
+def disk_guest_request(sector, data):
+    """What disk_guest gives the disk, to be loaded at DISK_GUEST_DATA: a
+    queue with one request available, a write of `data` at a sector."""
+    base = RAM_BASE + DISK_GUEST_DATA
+    blob = bytearray(0x6001)
+    next_flag, write_flag = 1, 2
+    struct.pack_into("<QIHH", blob, 0, base + 0x4000, 16, next_flag, 1)
+    struct.pack_into("<QIHH", blob, 16, base + 0x5000, len(data), next_flag, 2)
+    struct.pack_into("<QIHH", blob, 32, base + 0x6000, 1, write_flag, 0)
+    struct.pack_into("<H", blob, 0x1002, 1)             # one chain is available: 0
+    struct.pack_into("<IIQ", blob, 0x4000, 1, 0, sector)  # a write
+    blob[0x5000:0x5000 + len(data)] = data
+    blob[0x6000] = 0xee
+    return bytes(blob)
 
 
 def power_off(code):
@@ -159,6 +227,13 @@ class Checker:
         if problems:
             self.failures += 1
             print(f"FAIL {name}: " + "; ".join(problems))
+        else:
+            print(f"ok   {name}")
+
+    def expect_equal(self, name, got, expected):
+        if got != expected:
+            self.failures += 1
+            print(f"FAIL {name}")
         else:
             print(f"ok   {name}")
 
@@ -276,6 +351,64 @@ def main():
             check.expect("JIT forced without a JIT", forced, FAILURE, b"", b"unsupported")
         check.expect("interpreter tier", check.run(["run", "--tier", "interpreter", hello]), 0,
                      b"hello\n")
+
+        # INT-CLI-007: a disk. What the guest writes is kept only if the
+        # disk is given with ,commit, and then when the guest powers off.
+        writer = check.write("writer.elf", elf(disk_guest()))
+        content = bytes(range(256)) * 32                      # sixteen sectors
+        written = b"\x5a" * 512
+        after = content[:5 * 512] + written + content[6 * 512:]
+        request = f"{RAM_BASE + DISK_GUEST_DATA:#x}=" + check.write(
+            "request.bin", disk_guest_request(5, written))
+        disk = pathlib.Path(check.write("disk.img", content))
+
+        def with_disk(*arguments):
+            return check.run(["run", "--ram", "1", writer, "--raw", request, *arguments])
+
+        check.expect("a guest writes to its disk", with_disk("--disk", str(disk)), 0)
+        check.expect_equal("and the file is as it was", disk.read_bytes(), content)
+        check.expect("a read-only disk refuses the write", with_disk("--disk", f"{disk},ro"), 1)
+        check.expect_equal("and the file is as it was", disk.read_bytes(), content)
+        check.expect("a committed disk takes it", with_disk("--disk", f"{disk},commit"), 0)
+        check.expect_equal("and the file has what was written", disk.read_bytes(), after)
+
+        # A file's name may have a comma of its own, and the disks are the
+        # machine's in the order given: the guest writes to the first.
+        comma = pathlib.Path(check.write("a,b.img", content))
+        other = pathlib.Path(check.write("other.img", content))
+        check.expect("the first disk is the first given",
+                     with_disk("--disk", f"{comma},commit", "--disk", f"{other},commit"), 0)
+        check.expect_equal("it was written", comma.read_bytes(), after)
+        check.expect_equal("and the second was not", other.read_bytes(), content)
+
+        # --disk-capacity: one block is not room for a write that crosses
+        # from one block into the next.
+        crossing = f"{RAM_BASE + DISK_GUEST_DATA:#x}=" + check.write(
+            "crossing.bin", disk_guest_request(7, b"\x33" * 1024))
+        fresh = pathlib.Path(check.write("fresh.img", content))
+        check.expect("a write past the capacity fails in the guest",
+                     check.run(["run", "--ram", "1", writer, "--raw", crossing,
+                                "--disk-capacity", "4K", "--disk", f"{fresh},commit"]), 1)
+        check.expect("and succeeds within it",
+                     check.run(["run", "--ram", "1", writer, "--raw", crossing,
+                                "--disk-capacity", "8192", "--disk", f"{fresh},commit"]), 0)
+        check.expect_equal("and is kept", fresh.read_bytes(),
+                           content[:7 * 512] + b"\x33" * 1024 + content[9 * 512:])
+
+        check.expect("a disk file that is not there",
+                     with_disk("--disk", str(check.directory / "none.img")), FAILURE, b"",
+                     b"host failure")
+        check.expect("a disk file that is not whole sectors",
+                     with_disk("--disk", check.write("ragged.img", b"x" * 700)), FAILURE, b"",
+                     b"invalid image")
+        check.expect("five disks", with_disk(*["--disk", str(disk)] * 5), FAILURE, b"",
+                     b"at most four")
+        check.expect("a capacity that is not whole blocks",
+                     with_disk("--disk-capacity", "1000", "--disk", str(disk)), FAILURE, b"",
+                     b"invalid argument")
+        check.expect("a capacity that is no size",
+                     with_disk("--disk-capacity", "lots", "--disk", str(disk)), FAILURE, b"",
+                     b"--disk-capacity")
 
         print(f"{check.failures} failures")
         return 1 if check.failures else 0

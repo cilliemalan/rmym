@@ -13,6 +13,16 @@ Both are handed an initrd and a command line, which the script looks for from
 inside the guest (BEH-BOOT-003, BEH-BOOT-006). build_linux.py builds the guest
 files.
 
+Both are also given a disk (INT-CLI-007): a copy of the disk file
+build_linux.py made, with an ext4 file system on it. Linux's own driver finds
+it in its virtio-mmio slot (BEH-DEV-060, BEH-DEV-070), and the script mounts
+it, reads the file it holds and writes another (BEH-DEV-061, BEH-DEV-065).
+The firmware boot's disk is not committed, and its file must be as it was
+afterwards. The kernel boot's is: what was written must still be there after
+a reboot, which keeps the delta (BEH-DEV-061), and after the power-off it
+must be in the file (BEH-DEV-066), which a third, short boot then mounts
+read-only (BEH-DEV-062, BEH-DEV-063).
+
 Each is booted on one hart and on several (--harts). On several the kernel
 brings the others up, through the firmware's or mym's hart state management
 (BEH-SBI-010), reaches them by IPI and remote fence (BEH-SBI-008,
@@ -27,11 +37,14 @@ console is printed.
 """
 
 import argparse
+import hashlib
 import pathlib
 import queue
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -42,6 +55,14 @@ INIT_MARKER = "mym-linux: init"
 PROMPT = "mym# "
 INITRD_FILE = "/etc/mym-initrd"
 INITRD_TEXT = "handed over by mym"
+
+# The disk file build_linux.py makes: its size in sectors, the file its file
+# system holds and what that says; and the file the script writes there.
+DISK_SECTORS = 8 * 2048
+DISK_FILE = "on-the-disk"
+DISK_TEXT = "read from a disk"
+NUMBERS_SHA256 = hashlib.sha256(
+    "".join(f"{number}\n" for number in range(1, 20001)).encode()).hexdigest()
 
 # The command line each boot hands over. It replaces the one the kernel was
 # built with, so it names the consoles again; the last word tells the boots
@@ -141,6 +162,39 @@ BOOT_SCRIPT = {
 }
 
 
+# What both boots do with the disk: Linux's driver found it, with its
+# interrupt behind the PLIC, source 1; the file system on it mounts and holds
+# its file; and what is written to it is read back.
+DISK_SCRIPT = [
+    ("r 'cat /sys/block/vda/size /sys/block/vda/ro'", equals(f"{DISK_SECTORS}\n0")),
+    (f"r 'mkdir -p /mnt && mount -t ext4 /dev/vda /mnt && cat /mnt/{DISK_FILE}'",
+     equals(DISK_TEXT)),
+    ("r 'seq 1 20000 >/mnt/numbers && sync && sha256sum </mnt/numbers'",
+     contains(NUMBERS_SHA256)),
+    ("r 'umount /mnt'", equals("")),
+    ("r 'grep virtio0 /proc/interrupts'", counted(r"SiFive PLIC\s+1\s+\S+\s+virtio0")),
+]
+
+# After a reboot, which is a reset of the machine: the disk has what was
+# written to it before (BEH-DEV-061).
+AFTER_REBOOT = [
+    ("r 'mkdir -p /mnt && mount -t ext4 /dev/vda /mnt && sha256sum </mnt/numbers'",
+     contains(NUMBERS_SHA256)),
+    ("r 'umount /mnt'", equals("")),
+]
+
+# With the disk file as the commit left it, read-only: the file has what was
+# written, and the guest can no longer write.
+COMMITTED = [
+    ("r 'cat /sys/block/vda/ro'", equals("1")),
+    ("r 'mkdir -p /mnt && mount -t ext4 -o ro /dev/vda /mnt && sha256sum </mnt/numbers'",
+     contains(NUMBERS_SHA256)),
+    (f"r 'cat /mnt/{DISK_FILE}'", equals(DISK_TEXT)),
+    ("r 'touch /mnt/more 2>/dev/null; echo $?'", equals("1")),
+    ("r 'umount /mnt'", equals("")),
+]
+
+
 def handed_over(boot):
     """What both boots check of the command line and the initrd."""
     return [
@@ -216,9 +270,8 @@ def reach_the_shell(console):
     console.expect(re.escape(PROMPT), "the shell prompt")
 
 
-def boot_and_run(console, boot, harts):
-    reach_the_shell(console)
-    for line, check in SCRIPT + on_harts(harts) + handed_over(boot) + BOOT_SCRIPT[boot]:
+def run_script(console, boot, script):
+    for line, check in script:
         console.send(line)
         result = console.expect(RESULT, f"the result of: {line}")
         output, status = result[1].replace("\r", ""), int(result[2])
@@ -228,22 +281,62 @@ def boot_and_run(console, boot, harts):
         if not check(output):
             raise Failure(f"unexpected output {output!r} from: {line}")
         print(f"boot_test: {boot}: ok: {line}", flush=True)
-    if boot == "kernel":
-        # BEH-SBI-005: Linux reboots through the SBI when there is one, and
-        # the machine comes up again as it first did.
-        console.send("reboot -f")
-        reach_the_shell(console)
-        print(f"boot_test: {boot}: ok: reboot -f", flush=True)
+
+
+def power_off(console):
     console.send("poweroff -f")
     status = console.drain()
     if status != 0:
         raise Failure(f"mym exited with status {status} after poweroff, not 0")
 
 
+def boot_and_run(console, boot, harts):
+    reach_the_shell(console)
+    run_script(console, boot, SCRIPT + on_harts(harts) + handed_over(boot) + BOOT_SCRIPT[boot] +
+               DISK_SCRIPT)
+    if boot == "kernel":
+        # BEH-SBI-005: Linux reboots through the SBI when there is one, and
+        # the machine comes up again as it first did.
+        console.send("reboot -f")
+        reach_the_shell(console)
+        print(f"boot_test: {boot}: ok: reboot -f", flush=True)
+        run_script(console, boot, AFTER_REBOOT)
+    power_off(console)
+
+
+def boot_committed(console, boot, harts):
+    reach_the_shell(console)
+    run_script(console, boot, COMMITTED)
+    power_off(console)
+
+
 def run_boot(arguments, boot, harts):
-    """Boots once. Returns the failure, or None, and the console's text."""
+    """Boots once, with a copy of the disk file, and for the kernel boot
+    once more with what that boot committed. Returns the failure, or None,
+    and the consoles' text."""
+    with tempfile.TemporaryDirectory() as directory:
+        disk = pathlib.Path(directory) / "disk.img"
+        shutil.copyfile(arguments.guest / "disk.img", disk)
+        # INT-CLI-007: the kernel boot's disk is committed at the power-off.
+        failure, text = run_mym(arguments, boot, harts, boot_and_run,
+                                f"{disk},commit" if boot == "kernel" else str(disk))
+        if failure:
+            return failure, text
+        pristine = (arguments.guest / "disk.img").read_bytes()
+        if boot == "firmware":
+            if disk.read_bytes() != pristine:
+                return "the disk file was changed by a boot that did not commit it", text
+            return None, text
+        if disk.read_bytes() == pristine:
+            return "the commit left the disk file as it was", text
+        failure, more = run_mym(arguments, boot, harts, boot_committed, f"{disk},ro")
+        return failure, text + more
+
+
+def run_mym(arguments, boot, harts, session, disk):
+    """Runs mym once and has `session` drive its console."""
     guest = arguments.guest
-    command = [arguments.mym, "run", "--harts", str(harts)]
+    command = [arguments.mym, "run", "--harts", str(harts), "--disk", disk]
     if boot == "firmware":
         command += [str(guest / "fw_jump.elf"), "--raw", f"{KERNEL_ADDR:#x}={guest / 'Image'}"]
     else:
@@ -259,7 +352,7 @@ def run_boot(arguments, boot, harts):
     console = Console(process, time.monotonic() + arguments.timeout)
     failure = None
     try:
-        boot_and_run(console, boot, harts)
+        session(console, boot, harts)
     except Failure as error:
         failure = str(error)
     except BrokenPipeError:
@@ -277,8 +370,8 @@ def main():
                     "under OpenSBI and with no firmware (VER-SYS-002).")
     parser.add_argument("mym", help="the mym executable")
     parser.add_argument("guest", type=pathlib.Path,
-                        help="the directory build_linux.py wrote fw_jump.elf, Image and "
-                             "initrd.cpio to")
+                        help="the directory build_linux.py wrote fw_jump.elf, Image, "
+                             "initrd.cpio and disk.img to")
     parser.add_argument("--boot", choices=("firmware", "kernel"), action="append",
                         help="boot only this way (default: both, one after the other)")
     parser.add_argument("--harts", type=int, action="append",

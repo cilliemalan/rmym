@@ -503,8 +503,7 @@ transport's registers and queues and then what the device adds, which for a
 disk is its size, the SHA-256 of its file (`src/core/sha256.cpp`) and the
 blocks of its delta. `Machine::restore` is told the files in the
 configuration it is given for the host's choices, makes the machine with
-them, and each disk then checks its own file against its section. The
-command line has no way to give a machine a disk yet.
+them, and each disk then checks its own file against its section.
 
 ## Container runs
 
@@ -714,14 +713,14 @@ The work, in order, each step with its requirements and tests:
 1. The specification and the decision records (ADR-0010, ADR-0011,
    ADR-0012). Done.
 2. The virtio-mmio transport and the disk, read-only, with a fuzzing target
-   for the queue. Done. No Linux has driven the disk yet; that is step 4's
-   test.
+   for the queue. Done.
 3. The delta and writes, the disks of the configuration, the snapshot
    sections and the restore that names the files again, and the commit, in
    the C API and the control protocol. Done. The snapshot format is version
    2 and the control protocol version 2.
 4. `mym run --disk`, and the Linux boot test mounting a disk and writing to
-   it.
+   it. Done: stock Linux's own driver finds the disk and keeps an ext4 file
+   system on it.
 5. The reader of container images and the EROFS writer, `mym image flatten`,
    and their fuzzing target.
 6. The init, the kernel configuration for container runs, and the script

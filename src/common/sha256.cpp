@@ -1,4 +1,4 @@
-#include "core/sha256.hpp"
+#include "common/sha256.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -7,6 +7,10 @@
 namespace mym {
 
 namespace {
+
+using u8 = std::uint8_t;
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
 
 constexpr u32 round_constants[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

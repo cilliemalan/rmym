@@ -2,16 +2,20 @@
 
 #include <array>
 #include <cstddef>
-
-#include "core/bits.hpp"
+#include <cstdint>
 
 namespace mym {
 
-/// SHA-256 (FIPS 180-4), for the digest by which a snapshot knows a disk
-/// file again (INT-SNAP-006, IMP-DISK-006). Bytes are added in as many
-/// pieces as they come in.
+/// SHA-256 (FIPS 180-4): the digest by which a snapshot knows a disk file
+/// again (INT-SNAP-006, IMP-DISK-006), and by which a container image names
+/// its parts (INT-CTR-002). Bytes are added in as many pieces as they come
+/// in. It depends on nothing, so that the core and the command line, which
+/// share no other code, can both be built with it.
 class Sha256 {
 public:
+    using u8 = std::uint8_t;
+    using u32 = std::uint32_t;
+    using u64 = std::uint64_t;
     using Value = std::array<u8, 32>;
 
     void add(const u8* bytes, std::size_t count) noexcept;

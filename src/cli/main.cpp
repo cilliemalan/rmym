@@ -63,6 +63,15 @@ void print_usage(std::FILE* stream) {
         "                                 firmware; not with an ELF or --entry\n"
         "  --initrd <file>                The initial RAM disk, named in the device tree\n"
         "  --append <text>                The command line, given in the device tree\n"
+        "  --disk <file>[,ro|,commit]     A disk, from a raw file; up to four, in order.\n"
+        "                                 The guest's writes never reach the file, and\n"
+        "                                 are gone when mym exits, unless the disk is\n"
+        "                                 given with ,commit: then they are written to\n"
+        "                                 the file when the guest powers off. With ,ro\n"
+        "                                 the guest cannot write to the disk at all\n"
+        "  --disk-capacity <size>         How much the guest may write to each disk that\n"
+        "                                 follows before its writes fail: bytes, or with\n"
+        "                                 K, M or G, in whole 4 KiB blocks (default 1G)\n"
         "  --stdin-first                  Read all of standard input before starting, so\n"
         "                                 that a run with piped input is repeatable\n",
         stream);
@@ -73,8 +82,15 @@ struct RawImage {
     std::string path;
 };
 
+struct DiskOption {
+    std::string path;
+    std::uint32_t flags = 0;
+    std::uint64_t write_capacity = 0;
+};
+
 struct Options {
     mym_machine_config config{};
+    std::vector<DiskOption> disks;
     std::vector<std::string> elf_paths;
     std::vector<RawImage> raw_images;
     std::optional<std::uint64_t> entry;
@@ -98,11 +114,43 @@ std::optional<std::uint64_t> parse_number(std::string_view text) {
     return value;
 }
 
+/// A size in bytes, or in the units K, M and G of 1024 bytes and up.
+std::optional<std::uint64_t> parse_size(std::string_view text) {
+    unsigned shift = 0;
+    if (!text.empty()) {
+        switch (text.back()) {
+        case 'K':
+        case 'k':
+            shift = 10;
+            break;
+        case 'M':
+        case 'm':
+            shift = 20;
+            break;
+        case 'G':
+        case 'g':
+            shift = 30;
+            break;
+        default:
+            break;
+        }
+        if (shift != 0) {
+            text.remove_suffix(1);
+        }
+    }
+    const auto number = parse_number(text);
+    if (!number || *number > (UINT64_MAX >> shift)) {
+        return std::nullopt;
+    }
+    return *number << shift;
+}
+
 /// Parses the arguments after `run`. Prints a message and returns nullopt if
 /// they are wrong.
 std::optional<Options> parse_run_options(int argc, char** argv) {
     Options options;
     mym_machine_config_init(&options.config);
+    std::uint64_t disk_capacity = 0; // the library's default
 
     const auto fail = [](const std::string& message) -> std::optional<Options> {
         std::fprintf(stderr, "mym: %s\n", message.c_str());
@@ -163,6 +211,32 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
             options.initrd_path = std::string(value);
         } else if (argument == "--append") {
             options.command_line = std::string(value);
+        } else if (argument == "--disk") {
+            // INT-CLI-007. Only the last comma can begin a word of ours: a
+            // file's name may have commas of its own.
+            DiskOption disk;
+            disk.path = std::string(value);
+            disk.write_capacity = disk_capacity;
+            const std::size_t comma = value.rfind(',');
+            const std::string_view word =
+                comma == std::string_view::npos ? std::string_view() : value.substr(comma + 1);
+            if (word == "ro" || word == "commit") {
+                disk.flags = word == "ro" ? MYM_DISK_READ_ONLY : MYM_DISK_COMMIT;
+                disk.path.resize(comma);
+            }
+            if (disk.path.empty()) {
+                return fail("--disk needs <file>, <file>,ro or <file>,commit");
+            }
+            if (options.disks.size() == MYM_MAX_DISKS) {
+                return fail("a machine has at most four disks");
+            }
+            options.disks.push_back(std::move(disk));
+        } else if (argument == "--disk-capacity") {
+            const auto size = parse_size(value);
+            if (!size || *size == 0) {
+                return fail("--disk-capacity needs a size, such as 64M");
+            }
+            disk_capacity = *size;
         } else if (argument == "--raw") {
             const std::size_t separator = value.find('=');
             const auto address = separator == std::string_view::npos
@@ -356,6 +430,18 @@ int run_machine(mym_machine* machine, const Options& options) {
 
         switch (result.reason) {
         case MYM_STOP_POWER_OFF:
+            // INT-CLI-007: what the guest wrote to a disk given with
+            // ,commit is kept, now that it has powered off.
+            for (std::size_t disk = 0; disk < options.disks.size(); ++disk) {
+                if ((options.disks[disk].flags & MYM_DISK_COMMIT) == 0) {
+                    continue;
+                }
+                const mym_status committed =
+                    mym_machine_disk_commit(machine, static_cast<std::uint32_t>(disk));
+                if (committed != MYM_OK) {
+                    return fail(options.disks[disk].path.c_str(), committed);
+                }
+            }
             return result.exit_code > static_cast<std::uint32_t>(exit_guest_max)
                        ? exit_guest_max
                        : static_cast<int>(result.exit_code);
@@ -383,8 +469,16 @@ int run(int argc, char** argv) {
     }
     mymcli::use_binary_stdio();
 
+    mym_machine_config config = options->config;
+    std::vector<mym_disk_config> disks;
+    for (const DiskOption& disk : options->disks) {
+        disks.push_back(mym_disk_config{disk.path.c_str(), disk.flags, disk.write_capacity});
+    }
+    config.disks = disks.data();
+    config.disk_count = static_cast<std::uint32_t>(disks.size());
+
     mym_machine* machine = nullptr;
-    const mym_status status = mym_machine_create(&options->config, &machine);
+    const mym_status status = mym_machine_create(&config, &machine);
     if (status != MYM_OK) {
         return fail("cannot create the machine", status);
     }

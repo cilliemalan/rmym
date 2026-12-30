@@ -81,12 +81,12 @@ add_library(mymcore STATIC
     tier.cpp
     sbi.cpp
     sbi.hpp
-    sha256.cpp
-    sha256.hpp
     snapshot.cpp
     snapshot.hpp
     version.hpp
     ${MYM_HOST_SOURCES}
+    "${PROJECT_SOURCE_DIR}/src/common/sha256.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/sha256.hpp"
     "${CMAKE_CURRENT_BINARY_DIR}/version.cpp")
 
 mym_configure_target(mymcore)

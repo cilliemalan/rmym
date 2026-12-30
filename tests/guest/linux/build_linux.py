@@ -6,7 +6,7 @@ embedded in the kernel.
 
     build_linux.py --work <scratch directory> --out <directory>
 
-writes exactly three files to --out:
+writes exactly four files to --out:
 
     Image         the kernel with its initramfs. `mym run --kernel Image` boots
                   it with no firmware; under OpenSBI it is loaded at
@@ -16,11 +16,13 @@ writes exactly three files to --out:
     initrd.cpio   a second, tiny initramfs holding one file, for the boot test
                   to hand over with --initrd: the kernel unpacks it over the
                   one it carries
+    disk.img      a disk file of 8 MiB with an ext4 file system holding one
+                  file, for the boot test to give the machine with --disk
 
 Everything is downloaded as a release archive whose SHA-256 is fixed below,
 and built with Clang and LLD as the cross toolchain, so no RISC-V GCC is
 needed. A second run repeats only the steps whose inputs changed. Only the
-Python standard library is used.
+Python standard library is used, and `mke2fs` for the disk.
 """
 
 import argparse
@@ -107,6 +109,12 @@ DIRECTORIES = {
 # file is there only if mym placed the initrd and told the kernel where.
 INITRD_FILE = "etc/mym-initrd"
 INITRD_TEXT = "handed over by mym\n"
+
+# The disk file the boot test gives the machine: its size, and the one file
+# of its file system and what that says.
+DISK_SIZE_MIB = 8
+DISK_FILE = "on-the-disk"
+DISK_TEXT = "read from a disk\n"
 
 # The line /init prints when user space is up, and the shell's prompt. The boot
 # test waits for both.
@@ -290,6 +298,27 @@ def build_initrd():
     return cpio.finish()
 
 
+def build_disk(work):
+    """The disk file: an ext4 file system made by mke2fs from a directory,
+    with nothing left for the kernel to finish in the background once it is
+    mounted, which would be writes the test did not ask for."""
+    if shutil.which("mke2fs") is None:
+        fail("mke2fs (e2fsprogs) is needed to make the disk file")
+    root = work / "build" / "disk-root"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    (root / DISK_FILE).write_text(DISK_TEXT)
+    image = work / "build" / "disk.img"
+    image.unlink(missing_ok=True)
+    run(["mke2fs", "-q", "-t", "ext4", "-L", "mym", "-d", str(root),
+         "-U", "6d796d00-0000-4000-8000-000000000001",
+         "-E", "root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0,hash_seed="
+               "6d796d00-0000-4000-8000-000000000002",
+         str(image), f"{DISK_SIZE_MIB}M"],
+        env={**os.environ, "E2FSPROGS_FAKE_TIME": "1767225600"})
+    return image.read_bytes()
+
+
 def llvm_variable(clang):
     """The LLVM= value both OpenSBI's and the kernel's makefiles take, from the
     name of the Clang to use: `clang-22` gives `-22`, `/dir/clang` gives `/dir/`
@@ -400,7 +429,8 @@ def main():
                         help="scratch directory for downloads, sources and build trees; "
                              "keep it to make the next build quick")
     parser.add_argument("--out", required=True, type=pathlib.Path,
-                        help="directory to write fw_jump.elf and Image to")
+                        help="directory to write fw_jump.elf, Image, initrd.cpio and "
+                             "disk.img to")
     parser.add_argument("--clang", default="clang-22",
                         help="the Clang to cross-compile with: clang, clang-<version> or "
                              "<directory>/clang; ld.lld and the llvm- tools are taken from "
@@ -431,7 +461,7 @@ def main():
 
     arguments.out.mkdir(parents=True, exist_ok=True)
     outputs = (("fw_jump.elf", firmware.read_bytes()), ("Image", image.read_bytes()),
-               ("initrd.cpio", build_initrd()))
+               ("initrd.cpio", build_initrd()), ("disk.img", build_disk(work)))
     for name, data in outputs:
         if write_if_changed(arguments.out / name, data):
             log(f"wrote {arguments.out / name}")
