@@ -56,6 +56,7 @@ TEST(CApi, DescribesStatuses) {
     EXPECT_STREQ(mym_status_string(MYM_ERROR_INVALID_IMAGE), "invalid image");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_NOT_MAPPED), "address not mapped");
     EXPECT_STREQ(mym_status_string(MYM_ERROR_INVALID_SNAPSHOT), "invalid snapshot");
+    EXPECT_STREQ(mym_status_string(MYM_ERROR_HOST_FAILURE), "host failure");
 }
 
 TEST(CApi, DescribesUnknownStatus) {
@@ -75,6 +76,7 @@ TEST(CApi, StatusAndStopReasonValuesAreStable) {
     EXPECT_EQ(MYM_ERROR_INVALID_IMAGE, 6);
     EXPECT_EQ(MYM_ERROR_NOT_MAPPED, 7);
     EXPECT_EQ(MYM_ERROR_INVALID_SNAPSHOT, 8);
+    EXPECT_EQ(MYM_ERROR_HOST_FAILURE, 9);
     EXPECT_EQ(MYM_STOP_BUDGET_EXHAUSTED, 0);
     EXPECT_EQ(MYM_STOP_IDLE, 1);
     EXPECT_EQ(MYM_STOP_BREAKPOINT, 2);
@@ -82,6 +84,8 @@ TEST(CApi, StatusAndStopReasonValuesAreStable) {
     EXPECT_EQ(MYM_STOP_RESET, 4);
     EXPECT_EQ(MYM_STOP_REQUESTED, 5);
     EXPECT_EQ(MYM_STOP_FATAL_ERROR, 6);
+    EXPECT_EQ(MYM_STOP_TRACE_FULL, 7);
+    EXPECT_EQ(MYM_STOP_HOST_ERROR, 8);
 }
 
 TEST(CApi, CreatesAndDestroysMachine) {

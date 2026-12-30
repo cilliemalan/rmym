@@ -50,6 +50,8 @@ typedef enum mym_status {
     MYM_ERROR_NOT_MAPPED = 7,
     /* A snapshot is malformed, or holds a state no machine could be in. */
     MYM_ERROR_INVALID_SNAPSHOT = 8,
+    /* The host failed an operation on a disk file. */
+    MYM_ERROR_HOST_FAILURE = 9,
 
     /* Not a status. Keeps the enum 32 bits wide as values are added. */
     MYM_STATUS_MAX_ENUM = 0x7fffffff
@@ -218,6 +220,12 @@ typedef enum mym_stop_reason {
      * bytes. Read it with mym_machine_trace_read and run again.
      */
     MYM_STOP_TRACE_FULL = 7,
+    /*
+     * The host failed the machine: a disk file could not be read. Neither a
+     * defect in mym nor an error of the guest. The machine will not run again
+     * until reset.
+     */
+    MYM_STOP_HOST_ERROR = 8,
 
     MYM_STOP_REASON_MAX_ENUM = 0x7fffffff
 } mym_stop_reason;

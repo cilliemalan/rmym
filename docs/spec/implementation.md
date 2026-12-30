@@ -424,7 +424,8 @@ by the end of the slice ([ADR-0003](../adr/0003-harts-run-on-parallel-host-threa
 
 ## Virtio and disks
 
-Not built yet. The decisions are in
+Built in part: the transport and a disk that is read-only. The delta, the
+commit and a disk's part of a snapshot are to come. The decisions are in
 [ADR-0010](../adr/0010-a-disk-is-a-raw-file-and-a-delta.md) and
 [ADR-0011](../adr/0011-a-disk-completes-a-request-at-the-notification.md).
 
@@ -468,6 +469,32 @@ Not built yet. The decisions are in
   which are inputs, as images are.
 - **IMP-DISK-006** SHA-256, for the digest of a disk file, is implemented in
   `mymcore`: it is small, and the core takes on no library for it.
+
+As built, the transport is `VirtioMmio` in `src/core/devices/virtio.cpp`, a
+device of the bus like any other, and the machine has eight of them, one for
+each slot, whether or not anything is in it. What is in a slot is a
+`VirtioModel`: it says what it is and what it offers, and is handed each
+request as two lists of buffers, those to read and those to write
+(IMP-VIO-001). A driver's notification is a store to a register, so a
+request is carried out on the path of that store: `VirtioMmio::notify` finds
+the three parts of the queue in RAM, takes each chain the driver made
+available, announces every buffer the device may write
+(`Hart::note_write`, with one hold for the whole notification), has the
+model carry the request out, and puts it in the used ring. Compiled code
+leaves a store to a device to the interpreter, so nothing of this is the
+JIT's. The device counts for itself how far it has come in both rings; it
+never takes the guest's word for what it has used.
+
+`Disk` in `src/core/devices/disk.cpp` is the one model. Its file is a
+`host::File` (`src/core/host/file.hpp`), which so far opens for reading,
+knows its size and reads at an offset. A host that fails a read makes the
+model say so; the transport then sets a flag of the machine's and ends the
+hart's burst, and `Machine::run_hart` ends the slice with the host error
+(BEH-DEV-067), as it ends one for the power device.
+
+A machine's disks are in its configuration in the core
+(`MachineConfig::disks`), which is how the tests make one; the C API and
+the command line have no way to yet.
 
 ## Container runs
 
@@ -564,8 +591,8 @@ hosts.
 Status: milestones 1, 2 and 3 are implemented, except that milestone 3 has no
 AArch64 backend yet: on an AArch64 host the interpreter runs everything
 (IMP-JIT-012). Milestone 4 is implemented. Milestone 5 is begun: its disks
-are specified and are built first ([Disks and container
-runs](#disks-and-container-runs)), and nothing of it is built yet.
+are specified and are being built first ([Disks and container
+runs](#disks-and-container-runs)).
 Kernel boot, which belongs to no milestone, is implemented.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
@@ -676,7 +703,9 @@ The work, in order, each step with its requirements and tests:
 1. The specification and the decision records (ADR-0010, ADR-0011,
    ADR-0012). Done.
 2. The virtio-mmio transport and the disk, read-only, with a fuzzing target
-   for the queue.
+   for the queue. Done, in the core: a machine is given a disk only by
+   `MachineConfig`, and one that has a disk refuses to be snapshotted until
+   step 3. No Linux has driven the disk yet; that is step 4's test.
 3. The delta and writes, the disks of the configuration, the snapshot
    sections and the restore that names the files again, and the commit, in
    the C API and the control protocol.

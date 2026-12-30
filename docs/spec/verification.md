@@ -83,7 +83,9 @@ Benchmarks are a sixth activity, tracked but not a gate.
 - **VER-UNIT-002** Unit tests may link `mymcore` and test its parts directly:
   decoder, instruction semantics, software TLB and page walks, PMP, each device
   model, the device-tree generator, the ELF loader, the snapshot format, and the
-  control-protocol codec.
+  control-protocol codec. A virtio device is tested as a driver uses it:
+  through its registers, with a queue the test lays out in guest RAM, and a
+  disk file the test writes to the host's temporary directory.
 - **VER-UNIT-003** Every C API function has tests for its success path and for
   each documented failure, including null and out-of-range arguments.
 - **VER-UNIT-004** Tests pass under the address and undefined-behaviour
@@ -194,8 +196,10 @@ and a code cache too small for the program.
   the control-protocol decoder, one that runs its input as a guest, and one
   that makes a program of its input and compares the tier policies on it,
   which is how the JIT's front end, backend and runtime are fuzzed. They are
-  built by the `fuzz` preset and run by the scheduled job. The targets for
-  the queue and for container images come with what they fuzz.
+  built by the `fuzz` preset and run by the scheduled job. `fuzz_virtio`
+  is the hostile driver: its input is register writes and stores to the
+  memory a disk's queue is in. The target for container images comes with
+  what it fuzzes.
 - **VER-FUZZ-002** Every failure found by a generator or fuzzer is reduced and
   added to the fixed corpus before its fix is merged.
 

@@ -15,9 +15,11 @@
 #include "core/bits.hpp"
 #include "core/bus.hpp"
 #include "core/devices/clint.hpp"
+#include "core/devices/disk.hpp"
 #include "core/devices/plic.hpp"
 #include "core/devices/power.hpp"
 #include "core/devices/uart.hpp"
+#include "core/devices/virtio.hpp"
 #include "core/hart.hpp"
 #include "core/platform.hpp"
 #include "core/sbi.hpp"
@@ -49,6 +51,9 @@ struct MachineConfig {
     /// The size of the code cache in KiB (IMP-JIT-024); 0 is the default.
     /// For tests, as above.
     u32 jit_cache_kib = 0;
+    /// The disks, at most platform::max_disks, in the order of their slots
+    /// (BEH-DEV-060). Not yet part of the C API.
+    std::vector<DiskConfig> disks;
 };
 
 /// Whether this build has a JIT backend for this host. Where it has none the
@@ -75,6 +80,7 @@ enum class StopReason : u32 {
     stop_requested = 5,
     fatal_error = 6,
     trace_full = 7,
+    host_error = 8,
 };
 
 struct RunResult {
@@ -164,7 +170,9 @@ private:
 class Machine {
 public:
     /// Throws Error if the configuration is out of range (invalid_argument) or
-    /// asks for something this build cannot do (unsupported).
+    /// asks for something this build cannot do (unsupported), if a disk
+    /// file cannot be opened (host_failure), or if one is empty or not whole
+    /// sectors (invalid_image).
     explicit Machine(const MachineConfig& config = {});
     ~Machine();
 
@@ -268,7 +276,9 @@ public:
     /// on as this one would. Nothing derived is in it, such as compiled
     /// code, and nothing that is the frontend's and not the machine's: the
     /// trace, breakpoints, a stop request. Call it between slices. Throws
-    /// Error(invalid_state) after a fatal error.
+    /// Error(invalid_state) after a fatal error or a host error, and, until
+    /// a snapshot can hold a disk, Error(unsupported) for a machine that
+    /// has one.
     std::vector<u8> snapshot();
 
     /// Makes a machine from a snapshot, which is untrusted: one that is
@@ -307,6 +317,8 @@ private:
         running,
         powered_off,
         failed,
+        /// The host failed a device (BEH-DEV-067).
+        host_failed,
     };
 
     struct Image {
@@ -345,6 +357,8 @@ private:
         reset,
         stop_requested,
         fatal,
+        /// The host failed a device.
+        host_error,
         trace_full,
         /// Another hart ended the slice early (IMP-THR-003).
         halted,
@@ -389,6 +403,7 @@ private:
     void require_fresh() const;
     void require_fits(u64 address, u64 size) const;
     void require_hart(u32 hart) const;
+    void require_runnable() const;
     Layout plan(u64 initrd_size, std::string_view command_line) const;
     void require_room(const Layout& layout) const;
     void place(u64 address, std::span<const u8> bytes, u64 zero_tail = 0);
@@ -421,6 +436,11 @@ private:
     Clint clint_;
     Plic plic_;
     Sbi sbi_;
+    /// The virtio-mmio slots, and the disks in the first of them.
+    std::vector<std::unique_ptr<VirtioMmio>> virtio_;
+    std::vector<std::unique_ptr<Disk>> disks_;
+    /// Set by a device the host failed, which ends the slice (BEH-DEV-067).
+    std::atomic<bool> host_failed_{false};
     /// Null if the interpreter runs everything.
     std::unique_ptr<jit::Jit> jit_;
     std::unique_ptr<Runner[]> runners_;

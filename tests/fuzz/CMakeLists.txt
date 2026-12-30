@@ -22,6 +22,7 @@ mym_fuzz_target(fuzz_elf fuzz_elf.cpp)
 mym_fuzz_target(fuzz_guest fuzz_guest.cpp)
 mym_fuzz_target(fuzz_snapshot fuzz_snapshot.cpp)
 mym_fuzz_target(fuzz_tiers fuzz_tiers.cpp)
+mym_fuzz_target(fuzz_virtio fuzz_virtio.cpp)
 
 # The control protocol is part of the command-line program. As in mymtest it
 # is compiled in with the C API, against the core.

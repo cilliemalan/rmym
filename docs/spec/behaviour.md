@@ -443,6 +443,9 @@ So far the only ones are the disks.
   1, raises PLIC source *n*. A slot that holds a device is described in the
   device tree as `virtio,mmio`. One that holds none is not described, and
   reads as device ID 0, which is how the specification says a slot is empty.
+  A register is 32 bits wide and is read and written whole: an access of
+  another width, or one that is not aligned, raises an access fault. A
+  device's configuration may be read at any width.
 - **BEH-DEV-071** A device must offer only the features it implements, and
   `VIRTIO_F_VERSION_1` among them: a driver that does not accept that one is
   not given `FEATURES_OK`. Queues are split virtqueues of at most 256
@@ -452,8 +455,10 @@ So far the only ones are the disks.
   choose, and none of it may harm the machine (BEH-SEC-001, BEH-SEC-002). A
   buffer that is not wholly RAM, a chain that leaves the descriptor table,
   loops or is longer than the queue, a buffer the device is to read after one
-  it is to write, and an index that says more is available than the queue
-  holds must each leave the device needing a reset: it sets
+  it is to write, an index that says more is available than the queue
+  holds, and a chain that is no request of the device (for a disk, one with
+  no room for its header or for its status) must each leave the device
+  needing a reset: it sets
   `DEVICE_NEEDS_RESET`, raises its configuration-change interrupt if the
   driver is ready for one, and does nothing more until the driver resets it.
   No slice ends for it.
@@ -481,13 +486,17 @@ which the guest can never change
   **commit** empties it (BEH-DEV-066).
 - **BEH-DEV-062** A disk must offer reading, writing and flushing, in sectors
   of 512 bytes, through one queue, and `VIRTIO_BLK_F_RO` where it is
-  configured read-only. It offers no other feature of the block device:
-  discard, write-zeroes, several queues, a topology and a lifetime among
-  those it lacks. A request of a type it does not have is answered with the
+  configured read-only. It states the size of a sector and the largest
+  request it takes: 254 buffers of at most 64 KiB each
+  (`VIRTIO_BLK_F_BLK_SIZE`, `SEG_MAX`, `SIZE_MAX`). It offers no other
+  feature of the block device: discard, write-zeroes, several queues, a
+  topology and a lifetime among those it lacks. A request of a type it does not have is answered with the
   unsupported status.
 - **BEH-DEV-063** A request that reaches past the end of the disk, whose data
-  is not a whole number of sectors, or that writes to a read-only disk must
-  be answered with the I/O error status and change nothing. A flush succeeds
+  is not a whole number of sectors or is more than the largest request
+  (BEH-DEV-062), or that writes to a read-only disk must be answered with
+  the I/O error status and change nothing. What one notification can cost
+  the host is thereby bounded (BEH-SEC-002). A flush succeeds
   and does nothing more: nothing the guest does reaches the host's storage.
 - **BEH-DEV-064** A delta must hold no more than the disk's write capacity,
   which the configuration sets. It is counted in blocks of 4 KiB that the

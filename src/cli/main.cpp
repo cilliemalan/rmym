@@ -362,6 +362,9 @@ int run_machine(mym_machine* machine, const Options& options) {
         case MYM_STOP_FATAL_ERROR:
             std::fputs("mym: fatal error in the machine\n", stderr);
             return exit_failure;
+        case MYM_STOP_HOST_ERROR:
+            std::fputs("mym: the host failed to read a disk file\n", stderr);
+            return exit_failure;
         case MYM_STOP_IDLE:
             // Nothing can happen until there is input, so wait for it rather
             // than spin. Input given up front has all been delivered by now.

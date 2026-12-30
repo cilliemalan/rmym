@@ -21,6 +21,15 @@ inline constexpr u64 uart_base = 0x1000'0000;
 inline constexpr u64 uart_size = 0x100;
 inline constexpr u32 uart_interrupt = 10;
 
+/// The virtio-mmio slots, one after another (BEH-DEV-070). Slot n, counted
+/// from 0, raises the interrupt source virtio_interrupt + n.
+inline constexpr u64 virtio_base = 0x1000'1000;
+inline constexpr u64 virtio_slot_size = 0x1000;
+inline constexpr u32 virtio_slots = 8;
+inline constexpr u32 virtio_interrupt = 1;
+/// How many disks a machine may have (BEH-DEV-060).
+inline constexpr u32 max_disks = 4;
+
 inline constexpr u64 ram_base = 0x8000'0000;
 
 inline constexpr u64 mib = u64{1} << 20;

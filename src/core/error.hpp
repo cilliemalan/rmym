@@ -12,6 +12,8 @@ enum class ErrorCode {
     invalid_image,
     not_mapped,
     invalid_snapshot,
+    /// The host failed an operation on a disk file.
+    host_failure,
 };
 
 /// Thrown by the core when a request cannot be carried out. A refused request

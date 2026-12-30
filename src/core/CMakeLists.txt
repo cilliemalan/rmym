@@ -5,9 +5,11 @@ configure_file(version.cpp.in "${CMAKE_CURRENT_BINARY_DIR}/version.cpp" @ONLY)
 # Host-specific code sits behind the interfaces in host/, one implementation
 # per host (IMP-GEN-002).
 if(WIN32)
-    set(MYM_HOST_SOURCES host/executable_memory_windows.cpp host/memory_windows.cpp)
+    set(MYM_HOST_SOURCES
+        host/executable_memory_windows.cpp host/file_windows.cpp host/memory_windows.cpp)
 else()
-    set(MYM_HOST_SOURCES host/executable_memory_posix.cpp host/memory_posix.cpp)
+    set(MYM_HOST_SOURCES
+        host/executable_memory_posix.cpp host/file_posix.cpp host/memory_posix.cpp)
 endif()
 
 # The JIT has a backend for x86-64. On any other host the interpreter runs
@@ -34,12 +36,16 @@ add_library(mymcore STATIC
     digest.hpp
     devices/clint.cpp
     devices/clint.hpp
+    devices/disk.cpp
+    devices/disk.hpp
     devices/plic.cpp
     devices/plic.hpp
     devices/power.cpp
     devices/power.hpp
     devices/uart.cpp
     devices/uart.hpp
+    devices/virtio.cpp
+    devices/virtio.hpp
     elf.cpp
     elf.hpp
     encoding.hpp
@@ -51,6 +57,7 @@ add_library(mymcore STATIC
     hart.hpp
     host/atomic.hpp
     host/executable_memory.hpp
+    host/file.hpp
     host/fma.hpp
     host/memory.cpp
     host/memory.hpp

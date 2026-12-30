@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [fuzz_decode, fuzz_elf, fuzz_guest, fuzz_protocol, fuzz_snapshot, fuzz_tiers]
+        target: [fuzz_decode, fuzz_elf, fuzz_guest, fuzz_protocol, fuzz_snapshot, fuzz_tiers, fuzz_virtio]
     env:
       CC: clang
       CXX: clang++

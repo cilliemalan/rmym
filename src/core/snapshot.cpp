@@ -27,8 +27,13 @@ constexpr std::size_t max_command_line = 65536;
 } // namespace
 
 std::vector<u8> Machine::snapshot() {
-    if (state_ == State::failed) {
+    if (state_ == State::failed || state_ == State::host_failed) { // INT-SNAP-005
         throw Error(ErrorCode::invalid_state, "the machine has failed");
+    }
+    if (!disks_.empty()) {
+        // A disk's section, and the restore that names its file again,
+        // come with the delta (INT-SNAP-006).
+        throw Error(ErrorCode::unsupported, "a machine with a disk cannot be snapshotted yet");
     }
     std::vector<u8> bytes;
     SnapshotWriter out(bytes);

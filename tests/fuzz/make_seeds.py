@@ -68,6 +68,32 @@ def protocol():
     ])
 
 
+def virtio():
+    """What a driver does to read a sector of a disk: fuzz_virtio.cpp says
+    what the commands are. The queue's descriptors are at the start of the
+    memory they store to, the ring of available buffers a page on, and the
+    header, the data and the status of the request after those."""
+    def store(offset, content):
+        return struct.pack("<BHB", 1, offset, len(content)) + content
+
+    def register(offset, value):
+        return struct.pack("<BBI", 0, offset // 4, value)
+
+    header, data, status = 0x4000, 0x5000, 0x6000
+    base = RAM_BASE + 0x2_0000
+    next_flag, write_flag = 1, 2
+    return b"".join([
+        store(header, struct.pack("<IIQ", 0, 0, 3)),  # read sector 3
+        store(0, struct.pack("<QIHH", base + header, 16, next_flag, 1)),
+        store(16, struct.pack("<QIHH", base + data, 512, next_flag | write_flag, 2)),
+        store(32, struct.pack("<QIHH", base + status, 1, write_flag, 0)),
+        store(0x1000, struct.pack("<HHH", 0, 1, 0)),  # one chain available: 0
+        register(0x50, 0),                            # notify the queue
+        register(0x64, 1),                            # acknowledge the interrupt
+        register(0x70, 0),                            # reset
+    ])
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -76,6 +102,7 @@ def main():
         "fuzz_elf": {"minimal": elf(CODE)},
         "fuzz_guest": {"guest": CODE},
         "fuzz_protocol": {"conversation": protocol()},
+        "fuzz_virtio": {"read": virtio()},
     }
     for target, files in seeds.items():
         directory = pathlib.Path(sys.argv[1]) / target

@@ -35,8 +35,10 @@ add_executable(mymtest
     rvc_test.cpp
     sbi_test.cpp
     snapshot_test.cpp
+    temp_file.hpp
     trace_test.cpp
     version_test.cpp
+    virtio_test.cpp
     "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp"
     # The control protocol is part of the command-line program, which uses
     # only mym.h. It is compiled in here against the C API above.

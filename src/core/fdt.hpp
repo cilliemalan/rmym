@@ -47,6 +47,9 @@ struct DeviceTreeConfig {
     /// depend on the addresses, only on whether there is an initrd.
     u64 initrd_start = 0;
     u64 initrd_end = 0;
+    /// How many of the virtio-mmio slots hold a device: the first ones. An
+    /// empty slot is not described (BEH-DEV-070).
+    u32 virtio_devices = 0;
 };
 
 /// Builds the device tree describing a mym machine (BEH-BOOT-003).

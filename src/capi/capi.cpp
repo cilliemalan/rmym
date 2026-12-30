@@ -43,6 +43,8 @@ mym_status status_of(mym::ErrorCode code) noexcept {
         return MYM_ERROR_NOT_MAPPED;
     case mym::ErrorCode::invalid_snapshot:
         return MYM_ERROR_INVALID_SNAPSHOT;
+    case mym::ErrorCode::host_failure:
+        return MYM_ERROR_HOST_FAILURE;
     }
     return MYM_ERROR_INTERNAL;
 }
@@ -119,6 +121,8 @@ const char* mym_status_string(mym_status status) {
         return "address not mapped";
     case MYM_ERROR_INVALID_SNAPSHOT:
         return "invalid snapshot";
+    case MYM_ERROR_HOST_FAILURE:
+        return "host failure";
     case MYM_STATUS_MAX_ENUM:
         break;
     }
@@ -461,5 +465,7 @@ static_assert(MYM_TRACE_CHANGE_F == mym::trace::float_register &&
               MYM_TRACE_CHANGE_CSR == mym::trace::csr);
 static_assert(static_cast<unsigned>(MYM_STOP_TRACE_FULL) ==
               static_cast<unsigned>(mym::StopReason::trace_full));
+static_assert(static_cast<unsigned>(MYM_STOP_HOST_ERROR) ==
+              static_cast<unsigned>(mym::StopReason::host_error));
 static_assert(static_cast<unsigned>(MYM_ACCESS_EXECUTE) ==
               static_cast<unsigned>(mym::Access::execute));

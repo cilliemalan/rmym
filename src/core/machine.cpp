@@ -27,6 +27,9 @@ MachineConfig validated(const MachineConfig& config) {
     if (config.instructions_per_tick == 0) {
         throw Error(ErrorCode::invalid_argument, "instructions per tick must not be zero");
     }
+    if (config.disks.size() > platform::max_disks) { // BEH-DEV-060
+        throw Error(ErrorCode::invalid_argument, "there are too many disks");
+    }
     switch (config.tier_policy) {
     case TierPolicy::automatic:
     case TierPolicy::interpreter_only:
@@ -130,6 +133,18 @@ Machine::Machine(const MachineConfig& config)
     bus_.map(platform::plic_base, platform::plic_size, plic_);
     bus_.map(platform::uart_base, platform::uart_size, uart_);
     uart_.connect(plic_, platform::uart_interrupt);
+    // BEH-DEV-070: every slot is there, and the disks are in the first of
+    // them, in the order configured (BEH-DEV-060).
+    for (u32 slot = 0; slot < platform::virtio_slots; ++slot) {
+        virtio_.push_back(std::make_unique<VirtioMmio>(bus_));
+        virtio_[slot]->connect(plic_, platform::virtio_interrupt + slot, host_failed_);
+        bus_.map(platform::virtio_base + platform::virtio_slot_size * slot,
+                 platform::virtio_slot_size, *virtio_[slot]);
+    }
+    for (const DiskConfig& disk : config_.disks) {
+        disks_.push_back(std::make_unique<Disk>(disk));
+        virtio_[disks_.size() - 1]->attach(*disks_.back());
+    }
 
     layout_ = plan(0, {});
 
@@ -197,6 +212,7 @@ Machine::Layout Machine::plan(u64 initrd_size, std::string_view command_line) co
     tree.ram_size = ram_size;
     tree.hart_count = config_.hart_count;
     tree.command_line = command_line;
+    tree.virtio_devices = static_cast<u32>(config_.disks.size());
     // Any two addresses that differ: the tree is the same size whatever they
     // are.
     tree.initrd_end = initrd_size != 0 ? 1 : 0;
@@ -374,6 +390,7 @@ void Machine::reset() {
             sbi_.start(hart); // BEH-BOOT-008
         }
     }
+    host_failed_.store(false, std::memory_order_release);
     state_ = State::fresh;
 }
 
@@ -725,6 +742,9 @@ Machine::End Machine::run_hart(u32 index, u64 end, bool stepping) {
         case PowerRequest::none:
             break;
         }
+        if (host_failed_.load(std::memory_order_acquire)) [[unlikely]] {
+            return End::host_error; // BEH-DEV-067
+        }
         if (kernel_ && hart.privilege == privilege::machine) {
             // BEH-BOOT-009: a trap was taken that S-mode was not given, and
             // in a kernel boot there is no M-mode software to take it.
@@ -948,6 +968,8 @@ RunResult Machine::advance(u64 end, std::optional<u32> step) {
     static constexpr auto gravity = [](End ended) noexcept {
         switch (ended) {
         case End::fatal:
+            return 9;
+        case End::host_error:
             return 8;
         case End::power_off:
             return 7;
@@ -979,6 +1001,10 @@ RunResult Machine::advance(u64 end, std::optional<u32> step) {
     case End::fatal:
         state_ = State::failed;
         result.reason = StopReason::fatal_error;
+        return result;
+    case End::host_error:
+        state_ = State::host_failed;
+        result.reason = StopReason::host_error;
         return result;
     case End::power_off:
         result.reason = StopReason::power_off;
@@ -1016,10 +1042,15 @@ RunResult Machine::advance(u64 end, std::optional<u32> step) {
     return result;
 }
 
-RunResult Machine::run(u64 ticks) {
-    if (state_ == State::powered_off || state_ == State::failed) {
+/// BEH-RUN-003.
+void Machine::require_runnable() const {
+    if (state_ == State::powered_off || state_ == State::failed || state_ == State::host_failed) {
         throw Error(ErrorCode::invalid_state, "the machine has stopped for good");
     }
+}
+
+RunResult Machine::run(u64 ticks) {
+    require_runnable();
     const u64 per_tick = config_.instructions_per_tick;
     const u64 now = time();
     if (ticks > (never - now) / per_tick) {
@@ -1030,9 +1061,7 @@ RunResult Machine::run(u64 ticks) {
 
 RunResult Machine::step(u32 hart) {
     require_hart(hart);
-    if (state_ == State::powered_off || state_ == State::failed) {
-        throw Error(ErrorCode::invalid_state, "the machine has stopped for good");
-    }
+    require_runnable();
     if (harts_[hart].clock == never) {
         throw Error(ErrorCode::invalid_state, "guest time is exhausted");
     }

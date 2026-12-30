@@ -143,6 +143,14 @@ wrong between harts goes wrong rarely.
 - A snapshot is untrusted. `load` checks every value it reads against what
   the hart or device could hold before it is used (IMP-SNAP-004), and reads
   only through `SnapshotReader`.
+- A virtio device is a `VirtioModel` in a slot of the transport
+  (`src/core/devices/virtio.cpp`), which alone reads a queue, follows a
+  descriptor and announces what the device will write to RAM (IMP-VIO-001 to
+  003). A model is handed buffers that were checked, and adds nothing to the
+  path of an instruction but the store that notifies it (BEH-DEV-065).
+- A failure of the host under a device is never shown to the guest
+  (BEH-DEV-067): the model reports it, and the slice ends with the host
+  error.
 - Only `src/core/jit/backend_<architecture>.cpp` includes asmjit or knows a
   host instruction. The assembler library's allocator, Builder and Compiler
   are not used (ADR-0007).

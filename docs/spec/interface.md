@@ -67,7 +67,10 @@ for what each status means.
 Implemented so far (milestones 1, 2 and 4, and kernel boot): lifecycle,
 running, the UART, registers, CSRs, memory, translation, breakpoints,
 single-stepping, the trace and snapshots. Still to come, in milestone 5: the
-disks first, then the input device and the framebuffer.
+disks first, then the input device and the framebuffer. Of the disks the
+core has the device, read-only, and the host-error stop reason and
+host-failure status are in `mym.h`; nothing else of them is in the C API
+yet, and a machine with a disk cannot yet be snapshotted.
 
 ### Lifecycle
 
@@ -197,7 +200,8 @@ disks first, then the input device and the framebuffer.
   are not reported. A memory change is reported at the virtual address the
   instruction stored to. An SBI call (BEH-SBI-001) is a retired `ecall`, and
   memory it wrote is reported at its physical address, which is how the call
-  names it.
+  names it. What a device writes to RAM while it carries out a request
+  (BEH-DEV-065) is not the instruction's store and is not reported.
 - **INT-DBG-005** Enabling the trace must not change guest-visible behaviour.
 - **INT-DBG-009** Trace records accumulate inside the machine until the
   frontend reads them (INT-DEV-001), whole records at a time. So that they

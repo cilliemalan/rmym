@@ -266,6 +266,17 @@ std::vector<u8> build_device_tree(const DeviceTreeConfig& config) {
     tree.property_cells("interrupts", {platform::uart_interrupt});
     tree.end_node();
 
+    for (u32 slot = 0; slot < config.virtio_devices; ++slot) {
+        const u64 base = platform::virtio_base + platform::virtio_slot_size * slot;
+        tree.begin_node(unit_name("virtio_mmio", base));
+        tree.property("compatible", "virtio,mmio");
+        tree.property_cells("reg", {high(base), low(base), high(platform::virtio_slot_size),
+                                    low(platform::virtio_slot_size)});
+        tree.property_cells("interrupt-parent", {plic_phandle});
+        tree.property_cells("interrupts", {platform::virtio_interrupt + slot});
+        tree.end_node();
+    }
+
     tree.end_node(); // soc
 
     tree.begin_node("poweroff");
