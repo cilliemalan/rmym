@@ -32,7 +32,32 @@
 //       counted, and it is the harness that reads the host's clock: nothing
 //       the guest can see depends on it.
 //
+//   mymharness digest <elf> [--raw <address>=<file>]... [--seed <n>]
+//                     [--per-tick <n>] [--max-instructions <n>] [--ticks <n>]
+//                     [--memory-every <n>] [--trail]
+//       Runs a guest in slices of varied and awkward lengths, some of them
+//       single steps, and prints a digest of the machine's state at every
+//       slice boundary and of everything it printed, as
+//       `digest=<hex> slices=<count> retired=<count>`. The lengths come from
+//       the seed, so a run repeats exactly. Two runs of one guest with one
+//       seed must print the same digest on any host and under any tier
+//       policy (VER-TIER-001, VER-TIER-002, VER-DET-001). The guest runs
+//       until it reports a result as for `run`, which must be a pass, or with
+//       --ticks for that much guest time. RAM is part of the last boundary's
+//       digest, and of every <n>th with
+//       --memory-every. --trail also prints each boundary, which is how the
+//       first one that differs between two runs is found.
+//
+//   mymharness tiers
+//       Prints the tier policies this build can run that differ from one
+//       another, one to a line, for a caller that runs a suite under each
+//       (VER-SUITE-005).
+//
+// Every command that runs a guest takes --tier <auto|interpreter|jit>
+// (default auto).
+//
 // It links the core directly, as tests may.
+#include "core/digest.hpp"
 #include "core/error.hpp"
 #include "core/fp.hpp"
 #include "core/machine.hpp"
@@ -125,7 +150,7 @@ u64 read_u64(mym::Machine& machine, u64 address) {
 
 // --- run ----------------------------------------------------------------------
 
-int run(const std::string& path, u64 max_instructions) {
+int run(const mym::MachineConfig& config, const std::string& path, u64 max_instructions) {
     const auto elf = read_file(path);
     if (!elf) {
         std::fprintf(stderr, "cannot read %s\n", path.c_str());
@@ -133,7 +158,7 @@ int run(const std::string& path, u64 max_instructions) {
     }
     const auto tohost = find_symbol(*elf, "tohost");
 
-    mym::Machine machine;
+    mym::Machine machine(config);
     machine.load_elf(*elf);
     const u64 per_tick = machine.config().instructions_per_tick;
     constexpr u64 slice_ticks = 1000;
@@ -364,7 +389,7 @@ bool csr_logged(const std::vector<Change>& changes, u32 number) {
     }
 }
 
-int diff(const std::string& elf_path, const std::string& log_path,
+int diff(const mym::MachineConfig& config, const std::string& elf_path, const std::string& log_path,
          const std::set<u32>& ignored_csrs, bool strict_fp) {
     const auto elf = read_file(elf_path);
     std::ifstream log(log_path);
@@ -373,7 +398,7 @@ int diff(const std::string& elf_path, const std::string& log_path,
         return exit_usage;
     }
 
-    mym::Machine machine;
+    mym::Machine machine(config);
     machine.load_elf(*elf);
     machine.set_trace(true);
     mym::Hart& hart = machine.hart(0);
@@ -568,14 +593,14 @@ int diff(const std::string& elf_path, const std::string& log_path,
 
 // --- bench --------------------------------------------------------------------
 
-int bench(const std::string& elf_path, const std::vector<std::pair<u64, std::string>>& raw_images,
-          std::optional<u64> ticks) {
+int bench(const mym::MachineConfig& config, const std::string& elf_path,
+          const std::vector<std::pair<u64, std::string>>& raw_images, std::optional<u64> ticks) {
     const auto elf = read_file(elf_path);
     if (!elf) {
         std::fprintf(stderr, "cannot read %s\n", elf_path.c_str());
         return exit_usage;
     }
-    mym::Machine machine;
+    mym::Machine machine(config);
     machine.load_elf(*elf);
     for (const auto& [address, path] : raw_images) {
         const auto bytes = read_file(path);
@@ -627,66 +652,308 @@ int bench(const std::string& elf_path, const std::vector<std::pair<u64, std::str
     return exit_pass;
 }
 
+// --- digest -------------------------------------------------------------------
+
+/// The lengths of the slices of a digest run: short and long, prime and
+/// round, from a generator that a seed starts, so that a run repeats. They
+/// start short and are allowed to grow, so that a guest of a few hundred
+/// instructions is cut into many slices and one of a billion into not too
+/// many.
+class SliceSchedule {
+public:
+    explicit SliceSchedule(u64 seed) : state_(seed * 0x9e37'79b9'7f4a'7c15u + 1) {}
+
+    /// The next slice in ticks, or 0 for a single step, which also moves
+    /// every later boundary along by one instruction.
+    u64 next() noexcept {
+        static constexpr std::array<u64, 16> lengths = {0,  0,  1,  1,   2,    3,    5,     7,
+                                                        11, 13, 64, 100, 1000, 4096, 10007, 65536};
+        state_ ^= state_ << 13;
+        state_ ^= state_ >> 7;
+        state_ ^= state_ << 17;
+        if (++count_ % 8 == 0 && limit_ < lengths.back()) {
+            limit_ *= 2;
+        }
+        return std::min(lengths[state_ % lengths.size()], limit_);
+    }
+
+private:
+    u64 state_;
+    u64 count_ = 0;
+    u64 limit_ = 1;
+};
+
+struct DigestOptions {
+    u64 seed = 1;
+    u64 max_instructions = 2'000'000'000;
+    /// With a value, the run ends, as a pass, once this much guest time has
+    /// passed, whatever the guest has reported.
+    std::optional<u64> ticks;
+    /// RAM is part of every this-many-th boundary's digest; 0 for the last
+    /// only.
+    u64 memory_every = 0;
+    bool trail = false;
+};
+
+int digest(const mym::MachineConfig& config, const std::string& elf_path,
+           const std::vector<std::pair<u64, std::string>>& raw_images,
+           const DigestOptions& options) {
+    const auto elf = read_file(elf_path);
+    if (!elf) {
+        std::fprintf(stderr, "cannot read %s\n", elf_path.c_str());
+        return exit_usage;
+    }
+    const auto tohost = find_symbol(*elf, "tohost");
+    mym::Machine machine(config);
+    machine.load_elf(*elf);
+    for (const auto& [address, path] : raw_images) {
+        const auto bytes = read_file(path);
+        if (!bytes) {
+            std::fprintf(stderr, "cannot read %s\n", path.c_str());
+            return exit_usage;
+        }
+        machine.load_raw(address, *bytes);
+    }
+
+    SliceSchedule schedule(options.seed);
+    mym::Digest chain;
+    std::array<u8, 4096> console{};
+    u64 slices = 0;
+    u64 remaining = options.ticks.value_or(~u64{0});
+    bool passed = false;
+    while (!passed) {
+        if (machine.hart(0).retired() >= options.max_instructions) {
+            std::fprintf(stderr, "%s: no result after %" PRIu64 " instructions\n", elf_path.c_str(),
+                         options.max_instructions);
+            return exit_fail;
+        }
+        const u64 ticks = std::min(schedule.next(), remaining);
+        const mym::RunResult result = ticks == 0 ? machine.step(0) : machine.run(ticks);
+        ++slices;
+        remaining -= result.ticks;
+        passed = remaining == 0;
+
+        // Everything a frontend can observe at the boundary: how the slice
+        // ended, what the guest printed, and the machine's state.
+        chain.add(static_cast<u64>(result.reason));
+        chain.add(result.ticks);
+        for (std::size_t count = 0;
+             (count = machine.uart_read(console.data(), console.size())) != 0;) {
+            chain.add(count);
+            chain.add(console.data(), count);
+        }
+        const bool with_memory = options.memory_every != 0 && slices % options.memory_every == 0;
+        const u64 state = machine.digest(with_memory);
+        chain.add(state);
+        if (options.trail) {
+            std::printf("%" PRIu64 " clock=%" PRIu64 " state=%016" PRIx64 "\n", slices,
+                        machine.hart(0).clock, state);
+        }
+
+        switch (result.reason) {
+        case mym::StopReason::budget_exhausted:
+        case mym::StopReason::idle:
+        case mym::StopReason::breakpoint: // the end of a single step
+            break;
+        case mym::StopReason::power_off:
+            if (result.exit_code != 0) {
+                std::fprintf(stderr, "%s: exit code %u\n", elf_path.c_str(), result.exit_code);
+                return exit_fail;
+            }
+            passed = true;
+            break;
+        default:
+            std::fprintf(stderr, "%s: unexpected stop reason %u\n", elf_path.c_str(),
+                         static_cast<unsigned>(result.reason));
+            return exit_fail;
+        }
+        if (tohost && !passed) {
+            const u64 value = read_u64(machine, *tohost);
+            if (value == 1) {
+                passed = true;
+            } else if (value != 0) {
+                std::fprintf(stderr, "%s: failed test %" PRIu64 "\n", elf_path.c_str(), value >> 1);
+                return exit_fail;
+            }
+        }
+    }
+    chain.add(machine.digest(true));
+    std::printf("digest=%016" PRIx64 " slices=%" PRIu64 " retired=%" PRIu64 "\n", chain.value(),
+                slices, machine.hart(0).retired());
+    return exit_pass;
+}
+
+// --- the command line -----------------------------------------------------------
+
 int usage() {
-    std::fputs("usage: mymharness run <elf> [--max-instructions <n>]\n"
-               "       mymharness diff <elf> <spike-commit-log> [--strict-fp]"
-               " [--ignore-csr <number>]...\n"
-               "       mymharness bench <elf> [--raw <address>=<file>]... [--ticks <n>]\n",
-               stderr);
+    std::fputs(
+        "usage: mymharness run <elf> [--max-instructions <n>]\n"
+        "       mymharness diff <elf> <spike-commit-log> [--strict-fp] [--ignore-csr <number>]...\n"
+        "       mymharness bench <elf> [--raw <address>=<file>]... [--ticks <n>]\n"
+        "       mymharness digest <elf> [--raw <address>=<file>]... [--seed <n>] [--per-tick <n>]\n"
+        "                         [--max-instructions <n>] [--ticks <n>] [--memory-every <n>]\n"
+        "                         [--trail]\n"
+        "       mymharness tiers\n"
+        "each but the last also takes --tier <auto|interpreter|jit>\n",
+        stderr);
     return exit_usage;
+}
+
+/// A command line, taken apart: the words that are not options, and each
+/// option with its value. An option that may be given more than once keeps
+/// every value.
+struct CommandLine {
+    std::vector<std::string> words;
+    std::vector<std::pair<std::string, std::string>> options;
+    bool valid = true;
+
+    /// The values of an option, which are removed: what is left at the end
+    /// is what the command did not expect.
+    std::vector<std::string> take(std::string_view name) {
+        std::vector<std::string> values;
+        for (auto option = options.begin(); option != options.end();) {
+            if (option->first == name) {
+                values.push_back(std::move(option->second));
+                option = options.erase(option);
+            } else {
+                ++option;
+            }
+        }
+        return values;
+    }
+
+    /// The value of an option given at most once, as a number.
+    std::optional<u64> number(std::string_view name) {
+        const std::vector<std::string> values = take(name);
+        if (values.size() > 1) {
+            valid = false;
+        }
+        if (values.empty()) {
+            return std::nullopt;
+        }
+        return std::strtoull(values[0].c_str(), nullptr, 0);
+    }
+
+    bool flag(std::string_view name) { return !take(name).empty(); }
+};
+
+CommandLine parse(const std::vector<std::string>& arguments) {
+    static constexpr std::array<std::string_view, 2> flags = {"--strict-fp", "--trail"};
+    CommandLine line;
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        const std::string& argument = arguments[index];
+        if (argument.rfind("--", 0) != 0) {
+            line.words.push_back(argument);
+        } else if (std::find(flags.begin(), flags.end(), argument) != flags.end()) {
+            line.options.emplace_back(argument, "");
+        } else if (index + 1 < arguments.size()) {
+            line.options.emplace_back(argument, arguments[++index]);
+        } else {
+            line.valid = false;
+        }
+    }
+    return line;
+}
+
+/// The images of --raw <address>=<file> options, or nothing if one is
+/// malformed.
+std::optional<std::vector<std::pair<u64, std::string>>> raw_images_of(CommandLine& line) {
+    std::vector<std::pair<u64, std::string>> images;
+    for (const std::string& image : line.take("--raw")) {
+        const std::size_t equals = image.find('=');
+        if (equals == std::string::npos) {
+            return std::nullopt;
+        }
+        images.emplace_back(std::strtoull(image.c_str(), nullptr, 0), image.substr(equals + 1));
+    }
+    return images;
+}
+
+int tiers() {
+    std::puts("interpreter");
+    if (mym::has_jit()) {
+        // Without a JIT these would be the interpreter again.
+        std::puts("auto");
+        std::puts("jit");
+    }
+    return exit_pass;
+}
+
+int command(CommandLine& line) {
+    if (line.words.empty()) {
+        return usage();
+    }
+    const std::string name = line.words[0];
+    const std::size_t operands = line.words.size() - 1;
+    if (name == "tiers") {
+        return operands == 0 && line.options.empty() ? tiers() : usage();
+    }
+
+    mym::MachineConfig config;
+    for (const std::string& tier : line.take("--tier")) {
+        if (tier == "auto") {
+            config.tier_policy = mym::TierPolicy::automatic;
+        } else if (tier == "interpreter") {
+            config.tier_policy = mym::TierPolicy::interpreter_only;
+        } else if (tier == "jit") {
+            config.tier_policy = mym::TierPolicy::jit_forced;
+        } else {
+            return usage();
+        }
+    }
+
+    if (name == "run" && operands == 1) {
+        const u64 max_instructions = line.number("--max-instructions").value_or(50'000'000);
+        if (!line.valid || !line.options.empty()) {
+            return usage();
+        }
+        return run(config, line.words[1], max_instructions);
+    }
+    if (name == "diff" && operands == 2) {
+        std::set<u32> ignored_csrs;
+        for (const std::string& number : line.take("--ignore-csr")) {
+            ignored_csrs.insert(static_cast<u32>(std::strtoul(number.c_str(), nullptr, 0)));
+        }
+        const bool strict_fp = line.flag("--strict-fp");
+        if (!line.valid || !line.options.empty()) {
+            return usage();
+        }
+        return diff(config, line.words[1], line.words[2], ignored_csrs, strict_fp);
+    }
+    if (name == "bench" && operands == 1) {
+        const auto raw_images = raw_images_of(line);
+        const std::optional<u64> ticks = line.number("--ticks");
+        if (!raw_images || !line.valid || !line.options.empty()) {
+            return usage();
+        }
+        return bench(config, line.words[1], *raw_images, ticks);
+    }
+    if (name == "digest" && operands == 1) {
+        const auto raw_images = raw_images_of(line);
+        DigestOptions options;
+        options.seed = line.number("--seed").value_or(options.seed);
+        options.max_instructions =
+            line.number("--max-instructions").value_or(options.max_instructions);
+        options.memory_every = line.number("--memory-every").value_or(options.memory_every);
+        options.ticks = line.number("--ticks");
+        options.trail = line.flag("--trail");
+        if (const std::optional<u64> per_tick = line.number("--per-tick")) {
+            config.instructions_per_tick = static_cast<u32>(*per_tick);
+        }
+        if (!raw_images || !line.valid || !line.options.empty()) {
+            return usage();
+        }
+        return digest(config, line.words[1], *raw_images, options);
+    }
+    return usage();
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        const std::vector<std::string> arguments(argv + 1, argv + argc);
-        if (arguments.size() >= 2 && arguments[0] == "run") {
-            u64 max_instructions = 50'000'000;
-            if (arguments.size() == 4 && arguments[2] == "--max-instructions") {
-                max_instructions = std::strtoull(arguments[3].c_str(), nullptr, 0);
-            } else if (arguments.size() != 2) {
-                return usage();
-            }
-            return run(arguments[1], max_instructions);
-        }
-        if (arguments.size() >= 3 && arguments[0] == "diff") {
-            std::set<u32> ignored_csrs;
-            bool strict_fp = false;
-            for (std::size_t index = 3; index < arguments.size(); ++index) {
-                if (arguments[index] == "--strict-fp") {
-                    strict_fp = true;
-                } else if (arguments[index] == "--ignore-csr" && index + 1 < arguments.size()) {
-                    ignored_csrs.insert(
-                        static_cast<u32>(std::strtoul(arguments[++index].c_str(), nullptr, 0)));
-                } else {
-                    return usage();
-                }
-            }
-            return diff(arguments[1], arguments[2], ignored_csrs, strict_fp);
-        }
-        if (arguments.size() >= 2 && arguments[0] == "bench") {
-            std::vector<std::pair<u64, std::string>> raw_images;
-            std::optional<u64> ticks;
-            for (std::size_t index = 2; index < arguments.size(); ++index) {
-                const bool has_value = index + 1 < arguments.size();
-                if (arguments[index] == "--raw" && has_value) {
-                    const std::string& image = arguments[++index];
-                    const std::size_t equals = image.find('=');
-                    if (equals == std::string::npos) {
-                        return usage();
-                    }
-                    raw_images.emplace_back(std::strtoull(image.c_str(), nullptr, 0),
-                                            image.substr(equals + 1));
-                } else if (arguments[index] == "--ticks" && has_value) {
-                    ticks = std::strtoull(arguments[++index].c_str(), nullptr, 0);
-                } else {
-                    return usage();
-                }
-            }
-            return bench(arguments[1], raw_images, ticks);
-        }
-        return usage();
+        CommandLine line = parse(std::vector<std::string>(argv + 1, argv + argc));
+        return line.valid ? command(line) : usage();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "mymharness: %s\n", error.what());
         return exit_usage;

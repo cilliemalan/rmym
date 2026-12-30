@@ -94,7 +94,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 - **VER-SUITE-004** Both suites are pinned to a commit. Updating a pin is its own
   change.
 - **VER-SUITE-005** Each suite runs under every tier policy available on the
-  host.
+  host. Both runners take the policy as an option.
 
 ## Pillar 3: differential tests
 
@@ -128,11 +128,24 @@ Benchmarks are a sixth activity, tracked but not a gate.
 
 - **VER-TIER-001** **Tier equivalence**: every program in the differential
   corpus is run on a one-hart machine under `interpreter-only` and under
-  `jit-forced`, and the two traces must be identical, including floating-point
-  values, since both tiers use the same host operations (IMP-JIT-013).
+  `jit-forced`, and the **state digest** at every slice boundary, with
+  everything the guest printed, must be the same under both
+  ([ADR-0006](../adr/0006-tiers-are-compared-by-state-digest.md)). Nothing is
+  left out of the comparison: floating-point values are part of it, since both
+  tiers use the same host operations (IMP-JIT-013). The trace is not what is
+  compared, because tracing runs a hart an instruction at a time
+  (IMP-TRACE-001).
 - **VER-TIER-002** The same comparison is made under `auto` with the compilation
-  threshold set low, with slices of varied and deliberately awkward lengths, so
-  that tier switches and budget expiry fall inside regions.
+  threshold set low. In both, the slices are of varied and deliberately awkward
+  lengths, with single steps among them, so that tier switches and budget
+  expiry fall inside regions. The lengths come from a generator started by a
+  seed, so that a run that fails repeats exactly, and printing each boundary's
+  digest finds the first that differs.
+
+`mymharness digest` makes such a run and prints its digest, and
+`tests/guest/run_guest_tests.py` compares the digests of every guest program
+between the tier policies the build has, which `mymharness tiers` lists.
+
 - **VER-TIER-003** A generator produces random valid-and-invalid instruction
   sequences, including self-modifying code, traps, and indirect jumps to
   unaligned and mid-instruction targets. Each is checked for tier equivalence
@@ -168,14 +181,18 @@ Benchmarks are a sixth activity, tracked but not a gate.
 
 ## Determinism
 
-- **VER-DET-001** For a set of integer-only programs, the trace of a one-hart
-  run is hashed. The hash must be identical across repeated runs, across every
-  tier policy, and across every supported host operating system and
-  architecture.
+- **VER-DET-001** For a set of integer-only programs, the state digests of a
+  one-hart run (VER-TIER-001) must be identical across repeated runs, across
+  every tier policy, and across every supported host operating system and
+  architecture. The set is every guest program that does not compute in
+  floating point: the CI job that builds the guests writes their digests, on
+  Linux on x86-64, and every host must reach the same ones. The scheduled job
+  compares the digests of the Linux boot and of the integer and memory
+  benchmarks between its hosts.
 - **VER-DET-002** The same is checked for programs using floating point, with
-  hashes compared only between hosts of the same architecture.
+  digests compared only between hosts of the same architecture.
 - **VER-DET-003** A snapshot taken mid-run and restored must reach the same
-  final hash as the uninterrupted run.
+  final digest as the uninterrupted run.
 
 ## Floating point
 

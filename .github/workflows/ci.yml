@@ -170,13 +170,16 @@ jobs:
         with:
           name: guests
           path: guest-artifact
-      - name: ISA suites and differential tests
+      # The digests were written on Linux x86-64 by the job that built the
+      # guests: every host must reach the same ones (VER-DET-001).
+      - name: ISA suites, differential tests and state digests
         if: matrix.preset != 'tsan'
         run: >
           $PYTHON tests/guest/run_guest_tests.py
           --harness ./build/${{ matrix.preset }}/bin/mymharness
           --guests guest-artifact/guests
           --logs guest-artifact/guest-logs
+          --digests guest-artifact/guest-logs/digests.txt
       # The upstream suites are each run whatever the other did, since what one
       # reports often explains the other.
       - uses: actions/download-artifact@v8

@@ -29,8 +29,10 @@ MachineConfig validated(const MachineConfig& config) {
     case TierPolicy::interpreter_only:
         break;
     case TierPolicy::jit_forced:
-        // INT-CFG-003: no JIT backend exists on any host yet.
-        throw Error(ErrorCode::unsupported, "this build has no JIT");
+        if (!has_jit()) { // INT-CFG-003
+            throw Error(ErrorCode::unsupported, "this build has no JIT");
+        }
+        break;
     default:
         throw Error(ErrorCode::invalid_argument, "unknown tier policy");
     }
@@ -486,6 +488,48 @@ u64 Machine::translate(u32 hart, u64 address, Access access) {
         throw Error(ErrorCode::not_mapped, "the access would fault");
     }
     return physical;
+}
+
+u64 Machine::digest(bool with_memory) {
+    Digest digest;
+    Hart& hart = hart_;
+    for (const u64 value : hart.x) {
+        digest.add(value);
+    }
+    for (const u64 value : hart.f) {
+        digest.add(value);
+    }
+    digest.add(hart.pc);
+    digest.add(hart.privilege);
+    digest.add(hart.clock);
+    digest.add(hart.retired());
+    // The CSRs with state of their own, which are the ones the trace reports.
+    for (const u32 address : traced_csrs) {
+        u64 value = 0;
+        hart.csr_read(address, value);
+        digest.add(value);
+    }
+    // fflags and frm again, as they are: the CSRs read as nothing while
+    // floating point is switched off.
+    digest.add(hart.fflags);
+    digest.add(hart.frm);
+    digest.add(hart.minstret_offset);
+    digest.add(hart.mcycle_offset);
+    digest.add(hart.mtime());
+    digest.add(hart.mtimecmp);
+    digest.add(hart.msip ? 1 : 0);
+    digest.add(hart.waiting ? 1 : 0);
+    digest.add(hart.landing_pad_expected ? 1 : 0);
+    digest.add(hart.reservation_valid ? 1 : 0);
+    if (hart.reservation_valid) {
+        digest.add(hart.reservation_address);
+        digest.add(hart.reservation_value);
+        digest.add(hart.reservation_size);
+    }
+    if (with_memory) {
+        bus_.add_ram_to(digest);
+    }
+    return digest.value();
 }
 
 void Machine::set_trace(bool enabled) {

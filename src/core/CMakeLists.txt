@@ -17,6 +17,7 @@ add_library(mymcore STATIC
     crypto.hpp
     decode.cpp
     decode.hpp
+    digest.hpp
     devices/clint.cpp
     devices/clint.hpp
     devices/plic.cpp
@@ -36,6 +37,7 @@ add_library(mymcore STATIC
     hart.hpp
     host/atomic.hpp
     host/fma.hpp
+    host/memory.cpp
     host/memory.hpp
     interpreter.cpp
     machine.cpp

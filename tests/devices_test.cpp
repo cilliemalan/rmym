@@ -390,3 +390,56 @@ TEST_F(PlicTest, CarriesTheUartInterrupt) {
     EXPECT_EQ(read(uart, 2) & 0x0f, 0x02u);
     EXPECT_FALSE(hart.seip.load()) << "reading the cause acknowledges it";
 }
+
+// VER-TIER-001: the digest that machine states are compared by is the same
+// for the same values and different for others, on every host.
+TEST(Digest, DependsOnEveryValueAndItsPlace) {
+    const auto of = [](std::initializer_list<u64> values) {
+        mym::Digest digest;
+        for (const u64 value : values) {
+            digest.add(value);
+        }
+        return digest.value();
+    };
+    EXPECT_EQ(of({1, 2, 3}), of({1, 2, 3}));
+    EXPECT_NE(of({1, 2, 3}), of({3, 2, 1}));
+    EXPECT_NE(of({1, 2, 3}), of({1, 2}));
+    EXPECT_NE(of({0}), of({}));
+    EXPECT_NE(of({0}), of({0, 0}));
+    // The same on every host: a value fixed here, not one computed.
+    EXPECT_EQ(of({1, 2, 3}), 0x66c224e6ac9118adu);
+
+    // Bytes are taken eight at a time, least significant first, and a last
+    // short group is padded with zeroes.
+    const u8 bytes[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 3};
+    mym::Digest from_bytes;
+    from_bytes.add(bytes, sizeof bytes);
+    EXPECT_EQ(from_bytes.value(), of({1, 0x0302}));
+}
+
+// IMP-MEM-004, BEH-DET-002: RAM that was never used is not read to digest
+// it, and is the same as RAM that holds zeroes.
+TEST_F(BusTest, RamDigestCountsOnlyWhatIsNotZero) {
+    mym::Bus large(64 * mym::platform::mib);
+    const auto digest_of = [](const mym::Bus& ram) {
+        mym::Digest digest;
+        ram.add_ram_to(digest);
+        return digest.value();
+    };
+    const u64 empty = digest_of(large);
+    EXPECT_EQ(empty, mym::Digest().value()) << "nothing to add";
+
+    const u64 middle = mym::platform::ram_base + 33 * mym::platform::mib + 100;
+    *large.ram(middle, 1) = 0;
+    EXPECT_EQ(digest_of(large), empty);
+    *large.ram(middle, 1) = 7;
+    const u64 with_byte = digest_of(large);
+    EXPECT_NE(with_byte, empty);
+    // The same byte somewhere else is another state.
+    *large.ram(middle, 1) = 0;
+    *large.ram(middle + mym::platform::page_size, 1) = 7;
+    EXPECT_NE(digest_of(large), with_byte);
+    EXPECT_NE(digest_of(large), empty);
+    large.reset();
+    EXPECT_EQ(digest_of(large), empty);
+}

@@ -35,6 +35,13 @@ struct MachineConfig {
     u32 jit_threads = 0;
 };
 
+/// Whether this build has a JIT backend for this host. Where it has none the
+/// interpreter runs everything, which is a supported configuration
+/// (IMP-JIT-012), and `jit_forced` is refused (INT-CFG-003).
+constexpr bool has_jit() noexcept {
+    return false;
+}
+
 /// Why a slice ended (BEH-RUN-001).
 enum class StopReason : u32 {
     budget_exhausted = 0,
@@ -161,6 +168,15 @@ public:
     /// hart would be translated now. Throws Error(not_mapped) if the access
     /// would fault.
     u64 translate(u32 hart, u64 address, Access access);
+
+    /// A digest of the machine's state, by which two machines are compared
+    /// (VER-TIER-001): of each hart, its registers, program counter,
+    /// privilege mode, CSRs, clock, retired-instruction count, reservation
+    /// and timer; and, if asked, of RAM, which takes time in proportion to
+    /// the RAM in use. Two machines that were given the same images and the
+    /// same operations have the same digest, whatever tier ran them. Call it
+    /// between slices.
+    u64 digest(bool with_memory);
 
     /// Turns the instruction trace on or off. Records not yet read are kept.
     void set_trace(bool enabled);

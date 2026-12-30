@@ -71,33 +71,6 @@ void load_timer_program(Machine& machine, mym::i64 tick) {
                  ram_base + 0x100);
 }
 
-/// A digest of everything the guest can observe of a hart and its RAM.
-u64 state_digest(Machine& machine) {
-    u64 digest = 1469598103934665603u;
-    const auto mix = [&digest](u64 value) { digest = (digest ^ value) * 1099511628211u; };
-    const mym::Hart& hart = machine.hart(0);
-    for (const u64 value : hart.x) {
-        mix(value);
-    }
-    for (const u64 value : hart.f) {
-        mix(value);
-    }
-    mix(hart.pc);
-    mix(hart.clock);
-    mix(hart.retired());
-    for (const mym::u32 csr : {mym::csr::mstatus, mym::csr::mepc, mym::csr::mcause, mym::csr::mtval,
-                               mym::csr::mie, mym::csr::mip, mym::csr::mtvec}) {
-        mix(machine.read_csr(0, csr));
-    }
-    mix(hart.mtimecmp);
-    std::vector<u8> ram(machine.bus().ram_size());
-    machine.read_memory(ram_base, ram);
-    for (const u8 byte : ram) {
-        mix(byte);
-    }
-    return digest;
-}
-
 } // namespace
 
 // INT-CFG-002: out-of-range configuration creates nothing.
@@ -250,12 +223,48 @@ TEST(Machine, IsDeterministicAcrossSliceLengths) {
             remaining -= ticks;
         }
         EXPECT_GT(machine.hart(0).x[a2], 600u) << "the timer interrupt kept firing";
-        return state_digest(machine);
+        return machine.digest(true);
     };
     const u64 reference = run_in_slices({2000});
     EXPECT_EQ(run_in_slices({2000}), reference);
     EXPECT_EQ(run_in_slices({1}), reference);
     EXPECT_EQ(run_in_slices({7, 1, 13, 2, 101}), reference);
+}
+
+// BEH-DET-002, VER-TIER-001: the digest tells apart machines that differ in
+// anything a guest or a frontend can observe, and no others.
+TEST(Machine, DigestFollowsTheStateOfTheHartAndOfRam) {
+    TestMachine m({li(a0, 5), li(a1, 7), spin()});
+    const u64 at_reset = m.machine.digest(true);
+    EXPECT_EQ(m.machine.digest(true), at_reset);
+    EXPECT_NE(m.machine.digest(false), at_reset) << "RAM holds the program";
+
+    m.step(1);
+    const u64 after_one = m.machine.digest(true);
+    EXPECT_NE(after_one, at_reset);
+
+    // Each of these is a different state, and going back is the same state.
+    const auto differs_while = [&](auto change, auto undo) {
+        change();
+        const bool differs = m.machine.digest(true) != after_one;
+        undo();
+        return differs && m.machine.digest(true) == after_one;
+    };
+    mym::Hart& hart = m.hart;
+    EXPECT_TRUE(differs_while([&] { hart.x[a2] = 1; }, [&] { hart.x[a2] = 0; }));
+    EXPECT_TRUE(differs_while([&] { hart.f[3] = 1; }, [&] { hart.f[3] = 0; }));
+    EXPECT_TRUE(differs_while([&] { hart.pc += 4; }, [&] { hart.pc -= 4; }));
+    EXPECT_TRUE(differs_while([&] { hart.mscratch = 9; }, [&] { hart.mscratch = 0; }));
+    EXPECT_TRUE(differs_while([&] { hart.mtimecmp = 9; }, [&] { hart.mtimecmp = 0; }));
+    EXPECT_TRUE(differs_while([&] { hart.fflags = 1; }, [&] { hart.fflags = 0; }));
+
+    // RAM: a byte anywhere counts, and zeroes written where nothing ever was
+    // do not, since unused RAM is zeroes.
+    const u64 far = ram_base + m.machine.bus().ram_size() / 2;
+    const u8 one[] = {1};
+    const u8 zero[] = {0};
+    EXPECT_TRUE(differs_while([&] { m.machine.write_memory(far, one); },
+                              [&] { m.machine.write_memory(far, zero); }));
 }
 
 // BEH-TIME-005: WFI consumes time without retiring instructions, up to the
@@ -439,7 +448,7 @@ TEST(Machine, BreakpointsDoNotChangeExecution) {
             machine.add_breakpoint(0, ram_base + 0x800); // never reached
         }
         machine.run(500);
-        return state_digest(machine);
+        return machine.digest(true);
     };
     EXPECT_EQ(run(true), run(false));
 }

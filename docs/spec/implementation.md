@@ -116,7 +116,9 @@ software with the wrong flags, where the host's instruction is used.
   against guest RAM or dispatched to a device. No guest-controlled value may be
   used as a host address without that check (BEH-SEC-001).
 - **IMP-MEM-004** Host memory for guest RAM is reserved at creation and
-  committed only as the guest touches it.
+  committed only as the guest touches it. Which parts were ever touched is
+  recorded, a mebibyte at a time, so that what reads RAM as a whole (a state
+  digest now, a snapshot later) can pass over the rest.
 - **IMP-MEM-005** Device registers are accessed only through the slow path. A
   device model must tolerate concurrent access from several harts.
 - **IMP-MEM-006** A page enters a TLB only if the whole of it may be accessed
@@ -143,6 +145,9 @@ each hart, which the hart reads when the machine next evaluates interrupts.
   comparing the hart's registers and traced CSRs before and after, and from a
   log of stores that the hart keeps only while tracing, with its store fast
   path switched off.
+  A trace therefore never shows compiled code at work, and the tiers are
+  compared by state digest instead
+  ([ADR-0006](../adr/0006-tiers-are-compared-by-state-digest.md)).
 - **IMP-TRACE-002** Tracing uses the same path through the machine's loop as
   breakpoints do, so that it cannot change what the guest sees (INT-DBG-005).
 

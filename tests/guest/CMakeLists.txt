@@ -11,7 +11,9 @@
 # Reference logs are written to MYM_GUEST_LOGS by Spike when MYM_SPIKE is set.
 # Without Spike they must already be there: that is how hosts that cannot
 # build the guests check against identical reference output (VER-CI-002), by
-# also pointing MYM_GUESTS at ready-made programs.
+# also pointing MYM_GUESTS at ready-made programs. The state digests that
+# hosts are compared by (VER-DET-001) are kept with the logs, and written when
+# the logs are.
 
 include(FetchContent)
 
@@ -51,7 +53,7 @@ endif()
 
 set(spike_argument "")
 if(MYM_SPIKE)
-    set(spike_argument --spike "${MYM_SPIKE}")
+    set(spike_argument --spike "${MYM_SPIKE}" --write-digests)
 endif()
 
 add_custom_target(mym-guest-tests
@@ -59,6 +61,7 @@ add_custom_target(mym-guest-tests
             --harness "$<TARGET_FILE:mymharness>"
             --guests "${MYM_GUESTS}"
             --logs "${MYM_GUEST_LOGS}"
+            --digests "${MYM_GUEST_LOGS}/digests.txt"
             ${spike_argument}
     DEPENDS mymharness mym-guests
     COMMENT "Running guest test programs"

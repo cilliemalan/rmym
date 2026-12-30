@@ -80,7 +80,11 @@ The independent RISC-V simulator whose per-instruction state mym is compared aga
 _Avoid_: Golden model, oracle
 
 **Tier equivalence**:
-The property that a program run interpreter-only and run with the JIT forced produces identical machine state on a one-hart machine.
+The property that a program run interpreter-only and run with the JIT forced produces identical machine state on a one-hart machine, as shown by its state digests.
+
+**State digest**:
+A 64-bit value computed from a machine's state (each hart's registers, CSRs and clock, and optionally RAM) at a slice boundary. Machines that were given the same images and operations have the same one. It is how tiers, hosts and repeated runs are compared.
+_Avoid_: Hash, checksum, fingerprint
 
 **Test kernel**:
 A small guest written for mym that exercises privileged behaviour (S and U modes, paging, PMP, traps, interrupts) and boots in milliseconds.

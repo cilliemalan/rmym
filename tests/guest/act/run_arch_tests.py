@@ -72,11 +72,11 @@ def host_exclusions() -> Path | None:
     return None
 
 
-def run_one(elf: Path, mym: Path, seconds: int) -> Result:
+def run_one(elf: Path, mym: Path, tier: str, seconds: int) -> Result:
     name = elf.name.removesuffix(".elf")
     try:
         completed = subprocess.run(
-            [str(mym), "run", str(elf)],
+            [str(mym), "run", "--tier", tier, str(elf)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -124,6 +124,12 @@ def main() -> int:
         default=host_exclusions(),
         help="exclusions that hold only on this host's architecture (default: the file for this host, if any)",
     )
+    parser.add_argument(
+        "--tier",
+        choices=("auto", "interpreter", "jit"),
+        default="auto",
+        help="the tier policy to run under (default: auto); run once for each the host has (VER-SUITE-005)",
+    )
     parser.add_argument("--timeout", type=int, default=60, help="seconds allowed per test (default: 60)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="tests run at once (default: all CPUs)")
     parser.add_argument("--output-lines", type=int, default=12, help="console lines shown per failure (default: 12)")
@@ -147,7 +153,7 @@ def main() -> int:
             exclusions[name] = exclusion
 
     with ThreadPoolExecutor(max_workers=max(arguments.jobs, 1)) as pool:
-        results = list(pool.map(lambda elf: run_one(elf, arguments.mym, arguments.timeout), elfs))
+        results = list(pool.map(lambda elf: run_one(elf, arguments.mym, arguments.tier, arguments.timeout), elfs))
 
     passed = [r for r in results if r.passed]
     failed = [r for r in results if not r.passed]
@@ -170,7 +176,7 @@ def main() -> int:
         print(f"NOTE exclusion {name} matches no ELF")
 
     print(
-        f"{len(results)} tests: {len(passed)} passed, {len(failed)} failed "
+        f"{len(results)} tests under {arguments.tier}: {len(passed)} passed, {len(failed)} failed "
         f"({len(excluded)} excluded, {len(unexpected)} unexpected)"
     )
     return 1 if unexpected else 0

@@ -1,17 +1,30 @@
 #!/usr/bin/env python3
-"""Runs guest test programs on mym: the upstream ISA suite (pillar 2) and the
-differential tests against Spike (pillar 3). See docs/spec/verification.md.
+"""Runs guest test programs on mym: the upstream ISA suite (pillar 2), the
+differential tests against Spike (pillar 3), and the comparison of state
+digests between tier policies and hosts (pillar 4 and VER-DET-001). See
+docs/spec/verification.md.
 
-Every program in --guests is run with mymharness and must report a pass. It is
-then compared, instruction by instruction, with a Spike commit log. The logs
-are written to --logs by Spike if --spike is given, and otherwise must already
-be there, which is how hosts without Spike check against identical reference
-output (VER-CI-002).
+Every program in --guests is run with mymharness under each tier policy the
+build has, and must report a pass (VER-SUITE-005). It is then compared,
+instruction by instruction, with a Spike commit log. The logs are written to
+--logs by Spike if --spike is given, and otherwise must already be there,
+which is how hosts without Spike check against identical reference output
+(VER-CI-002).
+
+With --digests, each program is also run in slices of awkward lengths and the
+digest of its state at every slice boundary taken. Every tier policy must give
+the same digest (VER-TIER-001, VER-TIER-002), and it must be the one in the
+file, which --write-digests writes instead: a file written on one host and
+checked on the others is the comparison between hosts (VER-DET-001). Programs
+that compute in floating point are compared only with a file written on a
+host of the same architecture (VER-DET-002).
 """
 
 import argparse
 import concurrent.futures
 import pathlib
+import platform
+import re
 import subprocess
 import sys
 
@@ -33,6 +46,15 @@ SPIKE_ARGS = [
     "--log-commits",
 ]
 TIMEOUT = 120
+# The programs whose results depend on the best-effort parts of floating point
+# (BEH-FP-005): the suites of F, D, Zfa and Zfhmin, and mym's own for them.
+FLOATING_POINT = re.compile(r"rv64u(f|d|zfa|zfh)-|mym-p-(fcvt_edges|zfa_zfhmin)$")
+ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
+
+
+def host_architecture():
+    machine = platform.machine().lower()
+    return ARCHITECTURES.get(machine, machine)
 
 
 def read_exclusions(path):
@@ -57,25 +79,61 @@ def read_ignored_csrs(path):
     return numbers
 
 
+def read_digests(path):
+    """Returns (architecture, {test: digest}) from a digests file."""
+    architecture = None
+    digests = {}
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == "architecture":
+            architecture = fields[1]
+        elif len(fields) == 2:
+            digests[fields[0]] = fields[1]
+    return architecture, digests
+
+
+def take_digest(args, guest, tier):
+    """Returns (digest, problem) of one program under one tier policy."""
+    ran = subprocess.run([args.harness, "digest", str(guest), "--tier", tier],
+                         capture_output=True, text=True, timeout=TIMEOUT)
+    found = re.search(r"digest=([0-9a-f]{16})", ran.stdout)
+    if ran.returncode != 0 or not found:
+        return None, f"digest under {tier}: " + (ran.stderr.strip() or ran.stdout.strip())
+    return found[1], None
+
+
 def check(args, guest, what_excluded, ignored_csrs):
-    """Runs one test. Returns (name, problem), where problem is None on success."""
+    """Runs one test. Returns (name, problem, digest), where problem is None on
+    success and digest is None unless digests were asked for."""
     name = guest.name
     try:
-        ran = subprocess.run([args.harness, "run", str(guest)], capture_output=True, text=True,
-                             timeout=TIMEOUT)
-        if ran.returncode != 0:
-            return name, "run: " + ran.stderr.strip()
+        for tier in args.tier:
+            ran = subprocess.run([args.harness, "run", str(guest), "--tier", tier],
+                                 capture_output=True, text=True, timeout=TIMEOUT)
+            if ran.returncode != 0:
+                return name, f"run under {tier}: " + ran.stderr.strip(), None
+
+        digest = None
+        if args.digests:
+            for tier in args.tier:
+                taken, problem = take_digest(args, guest, tier)
+                if problem:
+                    return name, problem, None
+                if digest is not None and taken != digest:
+                    return name, f"digest under {tier} is {taken}, under {args.tier[0]} {digest}", None
+                digest = taken
+
         if what_excluded == "diff" or args.no_diff:
-            return name, None
+            return name, None, digest
 
         log = args.logs / (name + ".log")
         if args.spike:
             made = subprocess.run([args.spike, *SPIKE_ARGS, f"--log={log}", str(guest)],
                                   capture_output=True, text=True, timeout=TIMEOUT)
             if made.returncode != 0:
-                return name, "spike: " + made.stderr.strip()
+                return name, "spike: " + made.stderr.strip(), None
         elif not log.exists():
-            return name, f"no reference log {log}"
+            return name, f"no reference log {log}", None
 
         command = [args.harness, "diff", str(guest), str(log)]
         if args.strict_fp:
@@ -84,10 +142,10 @@ def check(args, guest, what_excluded, ignored_csrs):
             command += ["--ignore-csr", number]
         compared = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
         if compared.returncode != 0:
-            return name, "diff: " + compared.stderr.strip()
-        return name, None
+            return name, "diff: " + compared.stderr.strip(), None
+        return name, None, digest
     except subprocess.TimeoutExpired as expired:
-        return name, f"timed out: {expired.cmd[0]}"
+        return name, f"timed out: {' '.join(expired.cmd[:2])}", None
 
 
 def main():
@@ -102,6 +160,13 @@ def main():
     parser.add_argument("--strict-fp", action="store_true",
                         help="also compare the best-effort parts of floating point (BEH-FP-005);"
                              " for investigation, not a gate (VER-FP-001)")
+    parser.add_argument("--tier", action="append",
+                        help="a tier policy to run under: auto, interpreter or jit; may be"
+                             " repeated (default: every one the build has)")
+    parser.add_argument("--digests", type=pathlib.Path,
+                        help="file of state digests to compare with, or to write")
+    parser.add_argument("--write-digests", action="store_true",
+                        help="write --digests instead of comparing with it")
     parser.add_argument("--exclusions", type=pathlib.Path, default=HERE / "exclusions.txt")
     parser.add_argument("--ignored-csrs", type=pathlib.Path, default=HERE / "ignored_csrs.txt")
     args = parser.parse_args()
@@ -109,6 +174,11 @@ def main():
         parser.error("--logs is needed unless --no-diff is given")
     if args.logs:
         args.logs.mkdir(parents=True, exist_ok=True)
+    if not args.tier:
+        listed = subprocess.run([args.harness, "tiers"], capture_output=True, text=True)
+        if listed.returncode != 0:
+            sys.exit(f"{args.harness} tiers: {listed.stderr.strip()}")
+        args.tier = listed.stdout.split()
 
     excluded = read_exclusions(args.exclusions)
     ignored_csrs = read_ignored_csrs(args.ignored_csrs)
@@ -124,13 +194,36 @@ def main():
         results = list(pool.map(
             lambda guest: check(args, guest, excluded.get(guest.name), ignored_csrs), selected))
 
-    failures = [(name, problem) for name, problem in results if problem]
+    failures = [(name, problem) for name, problem, _ in results if problem]
+    digests_compared = 0
+    if args.digests:
+        taken = {name: digest for name, _, digest in results if digest}
+        if args.write_digests:
+            lines = [f"architecture {host_architecture()}"]
+            lines += [f"{name} {digest}" for name, digest in sorted(taken.items())]
+            args.digests.write_text("\n".join(lines) + "\n")
+        elif not args.digests.exists():
+            print(f"note: no {args.digests}: the tier policies were compared with each other only")
+        else:
+            architecture, expected = read_digests(args.digests)
+            same_architecture = architecture == host_architecture()
+            for name, digest in sorted(taken.items()):
+                if FLOATING_POINT.search(name) and not same_architecture:
+                    continue
+                digests_compared += 1
+                if name not in expected:
+                    failures.append((name, f"no digest in {args.digests}"))
+                elif expected[name] != digest:
+                    failures.append((name, f"digest is {digest}, and {expected[name]} on the"
+                                           f" host that wrote {args.digests.name}"))
     for name, problem in failures:
         print(f"FAIL {name}: {problem}")
     not_compared = sum(1 for guest in selected if excluded.get(guest.name) == "diff")
     compared = 0 if args.no_diff else len(selected) - not_compared
-    print(f"{len(selected) - len(failures)} of {len(selected)} passed "
-          f"({compared} compared with Spike, {len(guests) - len(selected)} excluded)")
+    failed = len({name for name, _ in failures})
+    digest_note = f", {digests_compared} digests compared" if digests_compared else ""
+    print(f"{len(selected) - failed} of {len(selected)} passed under {', '.join(args.tier)} "
+          f"({compared} compared with Spike{digest_note}, {len(guests) - len(selected)} excluded)")
     return 1 if failures else 0
 
 

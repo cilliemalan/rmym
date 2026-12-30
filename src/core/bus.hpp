@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/bits.hpp"
+#include "core/digest.hpp"
 #include "core/host/memory.hpp"
 #include "core/platform.hpp"
 
@@ -67,6 +68,10 @@ public:
     /// Writes the low `size` bytes (1, 2, 4 or 8) of `value` on behalf of
     /// `hart`. Returns false if the access faults.
     bool write(Hart& hart, u64 address, unsigned size, u64 value);
+
+    /// Adds the contents of RAM to a digest. A page of zeroes adds nothing,
+    /// so RAM that was never used and RAM that was zeroed are the same.
+    void add_ram_to(Digest& digest) const noexcept;
 
     /// Returns RAM to zeroes and every device to its reset state.
     void reset();

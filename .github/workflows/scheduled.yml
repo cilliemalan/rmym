@@ -125,3 +125,38 @@ jobs:
           name: benchmarks-${{ matrix.name }}
           path: benchmarks.json
           retention-days: 90
+      # The state digests of long runs, for the job below to compare between
+      # hosts (VER-DET-001): the Linux boot and the integer benchmarks.
+      - name: State digests
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            ./build/release/bin/mymharness digest linux-out/fw_jump.elf --raw 0x80200000=linux-out/Image --ticks 2000000
+            ./build/release/bin/mymharness digest bench-out/integer
+            ./build/release/bin/mymharness digest bench-out/memory
+          } | tee digests.txt
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: digests-${{ matrix.name }}
+          path: digests.txt
+          retention-days: 7
+
+  determinism:
+    name: The same digests on every host
+    needs: linux-boot
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digests-*
+          path: digests
+      - name: Compare
+        run: |
+          ls digests
+          first=$(ls -d digests/* | head -n 1)
+          for host in digests/*; do
+            echo "== $host"
+            cat "$host/digests.txt"
+            cmp "$first/digests.txt" "$host/digests.txt"
+          done

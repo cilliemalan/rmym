@@ -1,5 +1,7 @@
 #include "core/bus.hpp"
 
+#include <cstring>
+
 #include "core/error.hpp"
 #include "core/platform.hpp"
 
@@ -68,6 +70,25 @@ bool Bus::write(Hart& hart, u64 address, unsigned size, u64 value) {
         return mapping->device->write(hart, address - mapping->base, size, value);
     }
     return false;
+}
+
+void Bus::add_ram_to(Digest& digest) const noexcept {
+    const u8* const ram = ram_.data();
+    for (std::size_t offset = 0; offset < ram_.size(); offset += platform::page_size) {
+        if (!ram_.committed(offset)) {
+            // The rest of the chunk is as unused as this page.
+            offset = (offset | (host::Memory::chunk_size - 1)) + 1 - platform::page_size;
+            continue;
+        }
+        // A page is all zeroes if its first byte is and every byte equals the
+        // one before it.
+        const u8* const page = ram + offset;
+        if (page[0] == 0 && std::memcmp(page, page + 1, platform::page_size - 1) == 0) {
+            continue;
+        }
+        digest.add(offset);
+        digest.add(page, platform::page_size);
+    }
 }
 
 void Bus::reset() {
