@@ -270,6 +270,28 @@ Status: milestones 1 and 2 are implemented. Milestones 3 and 4 are not started.
 4. **Complete machine.** Several harts on parallel threads, snapshots,
    framebuffer, input device, virtio block device.
 
-After these, in no fixed order: the GDB stub (possible any time after milestone
-2), process sandboxing, and the later extensions and devices listed in
-`behaviour.md`.
+### Before milestone 3
+
+Milestone 3 starts from an interpreter the JIT can be built beside and
+measured against. These come first, each as a change to the interpreter alone
+that passes milestone 2's pillars on every host:
+
+1. A trial that the assembler library builds and runs on every supported host
+   under mym's warning flags, used as an assembler only.
+2. The benchmark programs and their runner (VER-PERF-001), so that what follows
+   is measured against a baseline.
+3. The hart state both tiers share, in a structure of its own with a layout
+   the compiler checks (IMP-SEAM-001).
+4. An instruction decoder that both tiers consume (IMP-SEAM-003). It may cost
+   the interpreter at most 5% on the benchmarks. A cache of decoded
+   instructions (IMP-INT-003) waits for milestone 3, which builds the
+   invalidation it needs.
+5. State digests, by which the tiers are compared, and a choice of tier policy
+   in the guest test harness (VER-TIER-001, VER-SUITE-005).
+6. Fuzzing targets for the parts that need no JIT: the instruction decoder, the
+   ELF loader and the control-protocol decoder (VER-FUZZ-001).
+7. The decision on the assembler library, recorded in `docs/adr`.
+
+After the milestones, in no fixed order: the GDB stub (possible any time after
+milestone 2), process sandboxing, and the later extensions and devices listed
+in `behaviour.md`.
