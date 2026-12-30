@@ -14,7 +14,7 @@ is specified in [`docs/spec`](docs/spec); the words it uses are in
 
 ## Status
 
-Milestones 1 to 3 of four are implemented (see
+Milestones 1 to 3 of five are implemented (see
 [`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)),
 except that the JIT of milestone 3 has a backend for x86-64 hosts only so far:
 
@@ -45,8 +45,9 @@ and floating-point code at about four times
 ([`docs/spec/verification.md`](docs/spec/verification.md#benchmarks) has the
 figures).
 
-Still to come: an AArch64 backend for the JIT, several harts, snapshots, and
-the framebuffer, input and block devices.
+Still to come: an AArch64 backend for the JIT; several harts and snapshots
+(milestone 4); and the devices a Linux desktop needs (milestone 5): the
+framebuffer, input, block storage, networking, audio and a real-time clock.
 
 ## Building
 

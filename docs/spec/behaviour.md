@@ -396,8 +396,9 @@ of each: bytes, events and files.
   expose a host file named by the frontend, read-only or read-write as
   configured.
 
-Later devices, not specified yet: audio, networking, a real-time clock, and a
-GPU-backed display.
+Not specified yet: networking, audio, a real-time clock and a source of
+entropy, which milestone 5 specifies and implements with the three devices
+above, and a GPU-backed display, which is later still.
 
 ## Security
 

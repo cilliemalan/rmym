@@ -395,7 +395,7 @@ hosts.
 
 Status: milestones 1, 2 and 3 are implemented, except that milestone 3 has no
 AArch64 backend yet: on an AArch64 host the interpreter runs everything
-(IMP-JIT-012). Milestone 4 is not started.
+(IMP-JIT-012). Milestones 4 and 5 are not started.
 Kernel boot, which belongs to no milestone, is implemented for one hart.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
@@ -408,8 +408,17 @@ Kernel boot, which belongs to no milestone, is implemented for one hart.
    kernel boots to a shell from an initramfs, on the interpreter.
 3. **JIT.** x86-64 backend, then AArch64, with tier-equivalence testing and
    fuzzing. Benchmarks establish the performance baseline.
-4. **Complete machine.** Several harts on parallel threads, snapshots,
-   framebuffer, input device, virtio block device.
+4. **Several harts and snapshots.** Several harts on parallel threads, with
+   the SBI extensions a kernel built for them needs, and snapshots.
+5. **Devices.** What a machine needs to boot Linux to a graphical desktop:
+   the framebuffer, the input device and the virtio block device, which
+   `behaviour.md` specifies, and networking, audio, a real-time clock and a
+   source of entropy, which it does not yet. The milestone starts by
+   specifying those four, and whatever else the desktop turns out to need.
+   Each takes what it needs from the frontend, never from the host
+   (BEH-DET-003). Snapshots come first so that each device defines its
+   section as it is added (IMP-SNAP-003). A stock Linux distribution boots to
+   a desktop that is drawn, takes input, keeps files and reaches a network.
 
 ### Before milestone 3
 
@@ -484,5 +493,5 @@ kernels; booting through OpenSBI's `fw_payload` or `fw_dynamic`; and SBI
 extensions that Linux does not need on this machine.
 
 After the milestones, in no fixed order: the GDB stub (possible any time after
-milestone 2), process sandboxing, and the later extensions and devices listed
-in `behaviour.md`.
+milestone 2), process sandboxing, a GPU-backed display, and the later
+extensions listed in `behaviour.md`.

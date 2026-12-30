@@ -1,6 +1,6 @@
 # mym
 
-RISC-V machine emulator in C++20. Milestones 1 to 3 of 4 are implemented: an
+RISC-V machine emulator in C++20. Milestones 1 to 3 of 5 are implemented: an
 RV64GC interpreter with M, S and U modes, Sv39 and PMP, its first devices, the
 C API, `mym run` and `mym serve`, and a JIT, which has a backend for x86-64
 hosts only so far. It boots Linux, under OpenSBI (a firmware boot) or from the

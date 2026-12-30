@@ -54,8 +54,8 @@ for what each status means.
 
 Implemented so far (milestones 1 and 2, and kernel boot): lifecycle, running,
 the UART, registers, CSRs, memory, translation, breakpoints, single-stepping
-and the trace. Still to come, in milestone 4: the input device, the framebuffer and
-snapshots.
+and the trace. Still to come: snapshots in milestone 4, and the input device
+and the framebuffer in milestone 5.
 
 ### Lifecycle
 

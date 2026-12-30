@@ -59,8 +59,8 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | IMP-SNAP | 1 from milestone 4 | |
 | BEH-ATOM-004 | 5 from milestone 4 | A memory model only shows between harts. |
 | BEH-TIME-007 | 1, 5 from milestone 4 | Needs a second hart. |
-| BEH-DEV-040 to 060 | 1, 5 from milestone 4 | The framebuffer, input and block devices. |
-| INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 4 | The framebuffer. |
+| BEH-DEV-040 to 060 | 1, 5 from milestone 5 | The framebuffer, input and block devices. |
+| INT-DEV-003, INT-PROTO-008 | 1, 5 from milestone 5 | The framebuffer. |
 | INT-CFG-004 | 1, 4 | The digests of every tier policy are compared. |
 | INT-C-003 | 1 | Where the host says how many threads a process has. |
 | IMP-SEAM-002 | 1, 4 | |
