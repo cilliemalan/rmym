@@ -34,7 +34,7 @@
 //
 //   mymharness digest <elf> [--raw <address>=<file>]... [--seed <n>]
 //                     [--per-tick <n>] [--max-instructions <n>] [--ticks <n>]
-//                     [--memory-every <n>] [--trail]
+//                     [--memory-every <n>] [--trail] [--kernel-boot]
 //       Runs a guest in slices of varied and awkward lengths, some of them
 //       single steps, and prints a digest of the machine's state at every
 //       slice boundary and of everything it printed, as
@@ -46,7 +46,9 @@
 //       --ticks for that much guest time. RAM is part of the last boundary's
 //       digest, and of every <n>th with
 //       --memory-every. --trail also prints each boundary, which is how the
-//       first one that differs between two runs is found.
+//       first one that differs between two runs is found. With --kernel-boot
+//       the file is a kernel, booted with no firmware (BEH-BOOT-007), and
+//       --ticks is needed, since such a guest has no other way to end.
 //
 //   mymharness random [--seeds <n>] [--first <n>] [--words <n>] [--ticks <n>]
 //       Makes <n> random programs (default 200), of valid and invalid
@@ -711,6 +713,9 @@ struct DigestOptions {
     /// only.
     u64 memory_every = 0;
     bool trail = false;
+    /// The file is a kernel, to be booted with no firmware (BEH-BOOT-007),
+    /// and not an ELF.
+    bool kernel_boot = false;
 };
 
 int digest(const mym::MachineConfig& config, const std::string& elf_path,
@@ -721,9 +726,13 @@ int digest(const mym::MachineConfig& config, const std::string& elf_path,
         std::fprintf(stderr, "cannot read %s\n", elf_path.c_str());
         return exit_usage;
     }
-    const auto tohost = find_symbol(*elf, "tohost");
+    const auto tohost = options.kernel_boot ? std::nullopt : find_symbol(*elf, "tohost");
     mym::Machine machine(config);
-    machine.load_elf(*elf);
+    if (options.kernel_boot) {
+        machine.load_kernel(*elf);
+    } else {
+        machine.load_elf(*elf);
+    }
     for (const auto& [address, path] : raw_images) {
         const auto bytes = read_file(path);
         if (!bytes) {
@@ -842,6 +851,7 @@ int usage() {
         "       mymharness diff <elf> <spike-commit-log> [--strict-fp] [--ignore-csr <number>]...\n"
         "       mymharness bench <elf> [--raw <address>=<file>]... [--ticks <n>]\n"
         "       mymharness digest <elf> [--raw <address>=<file>]... [--seed <n>] [--per-tick <n>]\n"
+        "                         [--kernel-boot]\n"
         "                         [--max-instructions <n>] [--ticks <n>] [--memory-every <n>]\n"
         "                         [--trail]\n"
         "       mymharness random [--seeds <n>] [--first <n>] [--words <n>] [--ticks <n>]\n"
@@ -891,7 +901,8 @@ struct CommandLine {
 };
 
 CommandLine parse(const std::vector<std::string>& arguments) {
-    static constexpr std::array<std::string_view, 2> flags = {"--strict-fp", "--trail"};
+    static constexpr std::array<std::string_view, 3> flags = {"--strict-fp", "--trail",
+                                                              "--kernel-boot"};
     CommandLine line;
     for (std::size_t index = 0; index < arguments.size(); ++index) {
         const std::string& argument = arguments[index];
@@ -1004,6 +1015,7 @@ int command(CommandLine& line) {
         options.memory_every = line.number("--memory-every").value_or(options.memory_every);
         options.ticks = line.number("--ticks");
         options.trail = line.flag("--trail");
+        options.kernel_boot = line.flag("--kernel-boot");
         if (const std::optional<u64> per_tick = line.number("--per-tick")) {
             config.instructions_per_tick = static_cast<u32>(*per_tick);
         }

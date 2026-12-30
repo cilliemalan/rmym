@@ -115,6 +115,25 @@ def elf(words, address=RAM_BASE):
     return header + segment + code
 
 
+def kernel(code, load_offset=0x1000):
+    """A kernel for a kernel boot: the RISC-V boot image header, which begins
+    with a jump over itself, and then the given code."""
+    jump_over = 0x0400006f  # jal x0, 64
+    header = struct.pack("<IIQQQI4xQ8s4s4x", jump_over, 0, load_offset, 0, 0, 2, 0,
+                         b"RISCV\0\0\0", b"RSC\x05")
+    assert len(header) == 64
+    return header + b"".join(struct.pack("<I", word) for word in code)
+
+
+def greeting_kernel_words():
+    """Writes 'K' to the SBI's debug console, then shuts down through the SBI."""
+    A0, A1, A6, A7 = 10, 11, 16, 17
+    ECALL = 0x00000073
+    return [lui(A7, 0x44424), addi(A7, A7, 0x34e), addi(A6, 0, 2), addi(A0, 0, ord("K")), ECALL,
+            lui(A7, 0x53525), addi(A7, A7, 0x354), addi(A6, 0, 0), addi(A0, 0, 0),
+            addi(A1, 0, 0), ECALL, 0x0000006f]
+
+
 class Checker:
     def __init__(self, mym, directory):
         self.mym = mym
@@ -192,6 +211,44 @@ def main():
         check.expect("raw image outside RAM",
                      check.run(["run", "--ram", "1", "--raw", f"{RAM_BASE + 0x100000:#x}={raw}"]),
                      FAILURE, b"", b"invalid image")
+
+        # INT-CLI-003, BEH-BOOT-006: the initrd is in the page below the device
+        # tree, whose address is in a1. This guest prints its first byte.
+        A1 = 11
+        shows_initrd = check.write("initrd.elf", elf(
+            [addi(T0, A1, -2048), addi(T0, T0, -2048), lbu(T1, T0, 0), lui(T2, 0x10000),
+             sb(T1, T2, 0)] + power_off(0)))
+        initrd = check.write("initrd.bin", b"R" + b"\x00" * 99)
+        check.expect("initrd and command line",
+                     check.run(["run", "--initrd", initrd, "--append", "console=ttyS0 quiet",
+                                shows_initrd]), 0, b"R")
+        check.expect("missing initrd",
+                     check.run(["run", "--initrd", str(check.directory / "none.bin"), hello]),
+                     FAILURE, b"", b"cannot read")
+        check.expect("initrd larger than RAM",
+                     check.run(["run", "--ram", "1", "--initrd", check.write(
+                         "big.bin", b"\x00" * (2 << 20)), hello]), FAILURE, b"", b"invalid image")
+        check.expect("command line without a value", check.run(["run", hello, "--append"]),
+                     FAILURE, b"", b"needs a value")
+
+        # INT-CLI-003, INT-CLI-006: a kernel boot. No ELF and no firmware:
+        # mym is the kernel's SBI.
+        greeting = check.write("kernel.img", kernel(greeting_kernel_words()))
+        check.expect("kernel boot", check.run(["run", "--ram", "1", "--kernel", greeting]), 0,
+                     b"K")
+        check.expect("kernel boot with an initrd and a command line",
+                     check.run(["run", "--kernel", greeting, "--initrd", initrd, "--append",
+                                "quiet"]), 0, b"K")
+        check.expect("kernel that is not one", check.run(["run", "--kernel", raw]), FAILURE, b"",
+                     b"invalid image")
+        check.expect("kernel with an ELF", check.run(["run", "--kernel", greeting, hello]),
+                     FAILURE, b"", b"invalid state")
+        check.expect("kernel with an entry point",
+                     check.run(["run", "--kernel", greeting, "--entry", f"{RAM_BASE:#x}"]),
+                     FAILURE, b"", b"invalid state")
+        check.expect("missing kernel",
+                     check.run(["run", "--kernel", str(check.directory / "none.img")]), FAILURE,
+                     b"", b"cannot read")
 
         # Failures of mym itself exit with 125 and say why on stderr.
         check.expect("no arguments", check.run([]), FAILURE, b"", b"Usage")

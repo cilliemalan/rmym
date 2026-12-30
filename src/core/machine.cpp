@@ -7,6 +7,7 @@
 #include "core/error.hpp"
 #include "core/fdt.hpp"
 #include "core/jit/jit.hpp"
+#include "core/kernel.hpp"
 
 namespace mym {
 
@@ -45,6 +46,19 @@ MachineConfig validated(const MachineConfig& config) {
 
 constexpr u64 never = std::numeric_limits<u64>::max();
 
+/// The longest command line. Far beyond what a kernel accepts, and small
+/// enough that the device tree's 32-bit sizes are in no danger.
+constexpr std::size_t max_command_line = 65536;
+
+constexpr u64 page_floor(u64 address) noexcept {
+    return address & ~(platform::page_size - 1);
+}
+
+/// Whether two ranges of memory share a byte. Neither wraps.
+constexpr bool overlap(u64 first, u64 first_size, u64 second, u64 second_size) noexcept {
+    return first < second + second_size && second < first + first_size;
+}
+
 /// The CSRs whose changes the trace reports: those that hold state of their
 /// own. Views of another CSR (sstatus, sie, sip, fcsr) and the counters,
 /// which change with every instruction, are left out.
@@ -77,7 +91,7 @@ void append_change(std::vector<u8>& out, u8 kind, unsigned size, u32 number, u64
 } // namespace
 
 Machine::Machine(const MachineConfig& config)
-    : config_(validated(config)), bus_(config.ram_mib * platform::mib),
+    : config_(validated(config)), bus_(config.ram_mib * platform::mib), sbi_(bus_, uart_, power_),
       hart_(0, bus_, config.instructions_per_tick), plic_(&hart_, 1) {
     bus_.map(platform::power_base, platform::power_size, power_);
     bus_.map(platform::clint_base, platform::clint_size, clint_);
@@ -85,11 +99,7 @@ Machine::Machine(const MachineConfig& config)
     bus_.map(platform::uart_base, platform::uart_size, uart_);
     uart_.connect(plic_, platform::uart_interrupt);
 
-    device_tree_ = build_device_tree(DeviceTreeConfig{bus_.ram_size(), config_.hart_count});
-    // The device tree sits in the last pages of RAM.
-    const u64 reserved =
-        (device_tree_.size() + platform::page_size - 1) & ~(platform::page_size - 1);
-    device_tree_address_ = platform::ram_base + bus_.ram_size() - reserved;
+    layout_ = plan(0, {});
 
     if (has_jit() && config_.tier_policy != TierPolicy::interpreter_only) {
         jit::Options options;
@@ -117,8 +127,8 @@ void Machine::require_fresh() const {
 }
 
 void Machine::require_fits(u64 address, u64 size) const {
-    // Images may use RAM below the device tree.
-    const u64 available = device_tree_address_ - platform::ram_base;
+    // Images may use RAM below what the machine places itself.
+    const u64 available = layout_.images_end - platform::ram_base;
     if (address < platform::ram_base || size > available ||
         address - platform::ram_base > available - size) {
         throw Error(ErrorCode::invalid_image, "the image does not fit in RAM");
@@ -131,17 +141,65 @@ void Machine::require_hart(u32 hart) const {
     }
 }
 
-void Machine::place(const Image& image) {
-    const u64 size = image.bytes.size() + image.zero_tail;
-    u8* const memory = bus_.ram(image.address, size);
+/// Works out where the device tree and an initrd of the given size go: the
+/// tree in the last pages of RAM, the initrd in the pages directly below it.
+/// Throws Error(invalid_image) if RAM is too small for them. Changes nothing.
+Machine::Layout Machine::plan(u64 initrd_size, std::string_view command_line) const {
+    const u64 ram_size = bus_.ram_size();
+    DeviceTreeConfig tree;
+    tree.ram_size = ram_size;
+    tree.hart_count = config_.hart_count;
+    tree.command_line = command_line;
+    // Any two addresses that differ: the tree is the same size whatever they
+    // are.
+    tree.initrd_end = initrd_size != 0 ? 1 : 0;
+    Layout layout;
+    layout.device_tree = build_device_tree(tree);
+    const u64 tree_size = layout.device_tree.size();
+    if (tree_size > ram_size - (platform::page_size - 1)) {
+        throw Error(ErrorCode::invalid_image, "the device tree does not fit in RAM");
+    }
+    layout.device_tree_address = page_floor(platform::ram_base + ram_size - tree_size);
+    layout.images_end = layout.device_tree_address;
+    if (initrd_size != 0) {
+        if (initrd_size > layout.device_tree_address - platform::ram_base) {
+            throw Error(ErrorCode::invalid_image, "the initrd does not fit in RAM");
+        }
+        layout.initrd_address = page_floor(layout.device_tree_address - initrd_size);
+        tree.initrd_start = layout.initrd_address;
+        tree.initrd_end = layout.initrd_address + initrd_size;
+        layout.device_tree = build_device_tree(tree);
+        layout.images_end = layout.initrd_address;
+    }
+    return layout;
+}
+
+/// Throws Error(invalid_image) unless every image already loaded lies below
+/// what `layout` places.
+void Machine::require_room(const Layout& layout) const {
+    for (const Image& image : images_) {
+        if (image.address + image.bytes.size() + image.zero_tail > layout.images_end) {
+            throw Error(ErrorCode::invalid_image, "it would overlap an image already loaded");
+        }
+    }
+    if (kernel_ && kernel_->address + kernel_->memory_size > layout.images_end) {
+        throw Error(ErrorCode::invalid_image, "it would overlap the kernel");
+    }
+}
+
+void Machine::place(u64 address, std::span<const u8> bytes, u64 zero_tail) {
+    u8* const memory = bus_.ram(address, bytes.size() + zero_tail);
     if (memory == nullptr) {
         throw Error(ErrorCode::invalid_image, "the image does not fit in RAM");
     }
-    std::copy(image.bytes.begin(), image.bytes.end(), memory);
-    std::fill_n(memory + image.bytes.size(), image.zero_tail, u8{0});
+    std::copy(bytes.begin(), bytes.end(), memory);
+    std::fill_n(memory + bytes.size(), zero_tail, u8{0});
 }
 
 u64 Machine::entry() const noexcept {
+    if (kernel_) {
+        return kernel_->address;
+    }
     if (explicit_entry_) {
         return *explicit_entry_;
     }
@@ -150,6 +208,9 @@ u64 Machine::entry() const noexcept {
 
 void Machine::load_elf(std::span<const u8> file) {
     require_fresh();
+    if (kernel_) {
+        throw Error(ErrorCode::invalid_state, "the machine boots a kernel");
+    }
     const ElfImage elf = parse_elf(file);
     // Check everything before changing anything (INT-OP-002).
     std::vector<Image> loaded;
@@ -162,7 +223,7 @@ void Machine::load_elf(std::span<const u8> file) {
     }
     images_.reserve(images_.size() + loaded.size());
     for (Image& image : loaded) {
-        place(image);
+        place(image.address, image.bytes, image.zero_tail);
         images_.push_back(std::move(image));
     }
     if (!elf_entry_) {
@@ -174,16 +235,70 @@ void Machine::load_elf(std::span<const u8> file) {
 void Machine::load_raw(u64 address, std::span<const u8> bytes) {
     require_fresh();
     require_fits(address, bytes.size());
+    if (kernel_ && overlap(address, bytes.size(), kernel_->address, kernel_->memory_size)) {
+        throw Error(ErrorCode::invalid_image, "the image would overlap the kernel");
+    }
     Image image{address, std::vector<u8>(bytes.begin(), bytes.end()), 0};
     images_.reserve(images_.size() + 1);
-    place(image);
+    place(image.address, image.bytes);
     images_.push_back(std::move(image));
 }
 
 void Machine::set_entry(u64 address) {
     require_fresh();
+    if (kernel_) {
+        throw Error(ErrorCode::invalid_state, "the machine boots a kernel");
+    }
     explicit_entry_ = address;
     hart_.pc = entry();
+}
+
+void Machine::load_kernel(std::span<const u8> file) {
+    require_fresh();
+    if (elf_entry_ || explicit_entry_) {
+        throw Error(ErrorCode::invalid_state, "the machine boots firmware");
+    }
+    // Check everything before changing anything (INT-OP-002). The offset and
+    // the size are the file's word, checked here against RAM.
+    const KernelImage image = parse_kernel(file);
+    if (image.load_offset > bus_.ram_size()) {
+        throw Error(ErrorCode::invalid_image, "the kernel does not fit in RAM");
+    }
+    const u64 address = platform::ram_base + image.load_offset;
+    require_fits(address, image.memory_size);
+    for (const Image& other : images_) {
+        if (overlap(address, image.memory_size, other.address,
+                    other.bytes.size() + other.zero_tail)) {
+            throw Error(ErrorCode::invalid_image, "the kernel would overlap an image");
+        }
+    }
+    Kernel kernel{std::vector<u8>(file.begin(), file.end()), address, image.memory_size};
+    kernel_ = std::move(kernel);
+    reset();
+}
+
+void Machine::load_initrd(std::span<const u8> bytes) {
+    require_fresh();
+    // Check everything before changing anything (INT-OP-002).
+    Layout layout = plan(bytes.size(), command_line_);
+    require_room(layout);
+    std::vector<u8> initrd(bytes.begin(), bytes.end());
+    initrd_ = std::move(initrd);
+    layout_ = std::move(layout);
+    reset();
+}
+
+void Machine::set_command_line(std::string_view text) {
+    require_fresh();
+    if (text.size() > max_command_line || text.find('\0') != std::string_view::npos) {
+        throw Error(ErrorCode::invalid_argument, "the command line is not acceptable");
+    }
+    Layout layout = plan(initrd_.size(), text);
+    require_room(layout);
+    std::string command_line(text);
+    command_line_ = std::move(command_line);
+    layout_ = std::move(layout);
+    reset();
 }
 
 void Machine::reset() {
@@ -192,10 +307,20 @@ void Machine::reset() {
     }
     bus_.reset();
     for (const Image& image : images_) {
-        place(image);
+        place(image.address, image.bytes, image.zero_tail);
     }
-    place(Image{device_tree_address_, device_tree_, 0});
-    hart_.reset(entry(), device_tree_address_);
+    if (!initrd_.empty()) {
+        place(layout_.initrd_address, initrd_);
+    }
+    if (kernel_) {
+        place(kernel_->address, kernel_->bytes);
+    }
+    place(layout_.device_tree_address, layout_.device_tree);
+    hart_.reset(entry(), layout_.device_tree_address);
+    hart_.set_sbi(kernel_ ? &sbi_ : nullptr);
+    if (kernel_) {
+        sbi_.start(hart_); // BEH-BOOT-008
+    }
     state_ = State::fresh;
 }
 
@@ -286,6 +411,11 @@ StopReason Machine::run_hart(u64 end, bool stepping) {
             return StopReason::reset;
         case PowerRequest::none:
             break;
+        }
+        if (kernel_ && hart.privilege == privilege::machine) {
+            // BEH-BOOT-009: a trap was taken that S-mode was not given, and
+            // in a kernel boot there is no M-mode software to take it.
+            throw Error(ErrorCode::unsupported, "a trap reached M-mode in a kernel boot");
         }
         if (hart.clock >= end) {
             return StopReason::budget_exhausted;

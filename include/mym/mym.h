@@ -132,10 +132,60 @@ MYM_API mym_status mym_machine_load_raw(mym_machine* machine, uint64_t address, 
 MYM_API mym_status mym_machine_set_entry(mym_machine* machine, uint64_t address);
 
 /*
+ * Loads a kernel and makes this a kernel boot: the machine starts the kernel
+ * itself, in S-mode, and answers its SBI calls, so that no firmware is needed.
+ * A machine that is given no kernel is a firmware boot, in which the images
+ * are everything that runs.
+ *
+ * The kernel is a flat RISC-V boot image, the `Image` file a Linux build
+ * produces, uncompressed. The machine places it where its header asks, and at
+ * reset every hart is at its first instruction in S-mode, with a0 holding the
+ * hart id, a1 the address of the device tree, satp zero and interrupts off.
+ * An environment call from S-mode is then answered as the RISC-V SBI
+ * specification, version 2.0, describes, with the base, timer, system reset
+ * and debug console extensions and no other. A trap that would be taken in
+ * M-mode, which nothing the kernel does causes, ends the slice with
+ * MYM_STOP_FATAL_ERROR.
+ *
+ * Allowed when images are, and leaves the machine in its reset state, as
+ * mym_machine_reset does. Another kernel replaces the first. Fails with
+ * MYM_ERROR_INVALID_IMAGE if the data has no such header, or the kernel does
+ * not fit in RAM clear of what is already loaded, and with
+ * MYM_ERROR_INVALID_STATE if the machine has an ELF image or a stated entry
+ * point, which belong to a firmware boot; those two fail the same way once a
+ * kernel is loaded. Raw images may accompany a kernel, outside its memory.
+ */
+MYM_API mym_status mym_machine_load_kernel(mym_machine* machine, const void* data, size_t size);
+
+/*
+ * The initrd and the command line are for a guest that reads them from the
+ * device tree, as Linux does. The machine holds one of each: giving another
+ * replaces the first. Both are allowed when images are, and leave the machine
+ * in its reset state, as mym_machine_reset does, because the device tree
+ * changes and may move. Either fails with MYM_ERROR_INVALID_IMAGE, changing
+ * nothing, if it would leave no room in RAM for an image already loaded.
+ */
+
+/*
+ * Supplies the initial RAM disk. The machine chooses where it goes, at the top
+ * of RAM below the device tree, and says so in the tree's /chosen node. A size
+ * of zero removes it.
+ */
+MYM_API mym_status mym_machine_load_initrd(mym_machine* machine, const void* data, size_t size);
+
+/*
+ * Sets the command line, the `bootargs` of the device tree's /chosen node,
+ * from a NUL-terminated string of at most 65536 bytes. NULL or an empty string
+ * removes it; the machine adds nothing of its own.
+ */
+MYM_API mym_status mym_machine_set_command_line(mym_machine* machine, const char* text);
+
+/*
  * Returns the machine to its reset state: RAM zeroed and the images loaded
  * again, every hart at the entry point in M-mode with a0 holding its hart id
- * and a1 the address of the device tree, guest time zero. Allowed in any state,
- * including after power-off. UART output not yet read is kept.
+ * and a1 the address of the device tree, guest time zero. In a kernel boot the
+ * hart is at the kernel instead, as mym_machine_load_kernel describes. Allowed
+ * in any state, including after power-off. UART output not yet read is kept.
  */
 MYM_API mym_status mym_machine_reset(mym_machine* machine);
 

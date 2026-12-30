@@ -17,6 +17,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(mymtest
     capi_test.cpp
     decode_test.cpp
+    device_tree.hpp
     devices_test.cpp
     elf_test.cpp
     extensions_test.cpp
@@ -31,6 +32,7 @@ add_executable(mymtest
     protocol_test.cpp
     random_program.hpp
     rvc_test.cpp
+    sbi_test.cpp
     trace_test.cpp
     version_test.cpp
     "${PROJECT_SOURCE_DIR}/src/capi/capi.cpp"

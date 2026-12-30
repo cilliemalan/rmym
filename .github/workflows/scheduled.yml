@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  # Builds OpenSBI and the kernel once, on Linux. Every host then boots the
-  # same two files.
+  # Builds OpenSBI, the kernel and the test's initrd once, on Linux. Every
+  # host then boots the same files.
   linux-guest:
     name: OpenSBI and Linux
     runs-on: ubuntu-24.04
@@ -140,17 +140,15 @@ jobs:
         with:
           name: linux-guest
           path: linux-out
+      # Twice: under OpenSBI, and with no firmware (VER-SYS-002).
       - name: Boot Linux
-        run: >
-          $PYTHON tests/guest/linux/boot_test.py
-          ./build/release/bin/mym linux-out/fw_jump.elf linux-out/Image
+        run: $PYTHON tests/guest/linux/boot_test.py ./build/release/bin/mym linux-out
       # And with everything compiled before it runs, where the host has a JIT.
       - name: Boot Linux with the JIT forced
         if: ${{ !cancelled() }}
         run: |
           if ./build/release/bin/mymharness tiers | grep -qx jit; then
-            $PYTHON tests/guest/linux/boot_test.py \
-              ./build/release/bin/mym linux-out/fw_jump.elf linux-out/Image \
+            $PYTHON tests/guest/linux/boot_test.py ./build/release/bin/mym linux-out \
               --mym-option=--tier --mym-option=jit
           fi
       - uses: actions/download-artifact@v8
@@ -176,10 +174,10 @@ jobs:
           name: benchmarks-${{ matrix.name }}
           path: benchmarks.json
           retention-days: 90
-      # The state digests of long runs: the Linux boot and the integer and
-      # memory benchmarks. Every tier policy the host has must give the same
-      # ones (VER-TIER-001), and the job below compares them between hosts
-      # (VER-DET-001).
+      # The state digests of long runs: the Linux boot, with firmware and
+      # without, and the integer and memory benchmarks. Every tier policy the
+      # host has must give the same ones (VER-TIER-001), and the job below
+      # compares them between hosts (VER-DET-001).
       - name: State digests
         if: ${{ !cancelled() }}
         run: |
@@ -187,6 +185,7 @@ jobs:
             echo "== $tier"
             {
               ./build/release/bin/mymharness digest linux-out/fw_jump.elf --raw 0x80200000=linux-out/Image --ticks 2000000 --tier $tier
+              ./build/release/bin/mymharness digest linux-out/Image --kernel-boot --ticks 2000000 --tier $tier
               ./build/release/bin/mymharness digest bench-out/integer --tier $tier
               ./build/release/bin/mymharness digest bench-out/memory --tier $tier
             } | tee digests-$tier.txt

@@ -17,7 +17,9 @@
 #include "core/fp.hpp"
 #include "core/host/atomic.hpp"
 #include "core/host/fma.hpp"
+#include "core/host/placement.hpp"
 #include "core/rvc.hpp"
+#include "core/sbi.hpp"
 
 namespace mym {
 
@@ -308,8 +310,11 @@ constexpr u64 loaded(T value, bool is_signed) noexcept {
 // may have compiled code or is due some (IMP-JIT-002), which is after a jump,
 // a branch backwards or a trap, and with `once` after a single instruction.
 // Without, it runs to the stop point and pays for none of that.
+//
+// Each copy starts on a cache-line boundary, so that where the rest of the
+// library puts it does not decide how fast it runs (host/placement.hpp).
 template <bool Tiered>
-void Hart::run_loop([[maybe_unused]] bool once) {
+MYM_CACHE_LINE_ALIGNED void Hart::run_loop([[maybe_unused]] bool once) {
     const u32* const compressed = compressed_table();
     const DecodeTables& tables = decode_tables();
 
@@ -842,15 +847,15 @@ void Hart::run_loop([[maybe_unused]] bool once) {
     }
 }
 
-void Hart::interpret() {
+MYM_CACHE_LINE_ALIGNED void Hart::interpret() {
     run_loop<false>(false);
 }
 
-void Hart::interpret_to_arrival() {
+MYM_CACHE_LINE_ALIGNED void Hart::interpret_to_arrival() {
     run_loop<true>(false);
 }
 
-void Hart::interpret_one() {
+MYM_CACHE_LINE_ALIGNED void Hart::interpret_one() {
     run_loop<true>(true);
 }
 
@@ -929,6 +934,14 @@ void Hart::execute_slow(Op op, u32 insn, u64 next) {
 
     switch (op) {
     case Op::ecall:
+        if (privilege == privilege::supervisor && sbi_ != nullptr) {
+            // BEH-SBI-001: in kernel boot the call is answered here, and the
+            // instruction retires. Firmware would have taken a trap to answer
+            // it, and a trap leaves no reservation behind (BEH-ATOM-003).
+            sbi_->call(*this);
+            reservation_valid = false;
+            break;
+        }
         trap_cause = cause::user_ecall + privilege;
         trap_value = 0;
         goto trap;

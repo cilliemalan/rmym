@@ -54,6 +54,7 @@ add_library(mymcore STATIC
     host/fma.hpp
     host/memory.cpp
     host/memory.hpp
+    host/placement.hpp
     interpreter.cpp
     jit/backend.hpp
     jit/frontend.cpp
@@ -62,6 +63,8 @@ add_library(mymcore STATIC
     jit/jit.hpp
     jit/optimize.cpp
     ${MYM_JIT_BACKEND}
+    kernel.cpp
+    kernel.hpp
     machine.cpp
     machine.hpp
     mmu.cpp
@@ -69,6 +72,8 @@ add_library(mymcore STATIC
     rvc.cpp
     rvc.hpp
     tier.cpp
+    sbi.cpp
+    sbi.hpp
     version.hpp
     ${MYM_HOST_SOURCES}
     "${CMAKE_CURRENT_BINARY_DIR}/version.cpp")

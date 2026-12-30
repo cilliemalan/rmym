@@ -52,9 +52,9 @@ Names are the C functions; each takes the machine as its first argument and
 returns a `mym_status` unless noted. `mym.h` is the reference for arguments and
 for what each status means.
 
-Implemented so far (milestones 1 and 2): lifecycle, running, the UART,
-registers, CSRs, memory, translation, breakpoints, single-stepping and the
-trace. Still to come, in milestone 4: the input device, the framebuffer and
+Implemented so far (milestones 1 and 2, and kernel boot): lifecycle, running,
+the UART, registers, CSRs, memory, translation, breakpoints, single-stepping
+and the trace. Still to come, in milestone 4: the input device, the framebuffer and
 snapshots.
 
 ### Lifecycle
@@ -69,6 +69,9 @@ snapshots.
 | `mym_machine_load_elf` | Load an ELF image from caller memory. |
 | `mym_machine_load_raw` | Load raw bytes at a guest physical address. |
 | `mym_machine_set_entry` | Override the entry point. |
+| `mym_machine_load_kernel` | Load a kernel, and make this a kernel boot. |
+| `mym_machine_load_initrd` | Supply the initrd, which the machine places and names in the device tree. |
+| `mym_machine_set_command_line` | Set the command line the device tree carries. |
 | `mym_machine_reset` | Return to the reset state and reload the images. |
 
 - **INT-OP-001** Images may be loaded only before the first slice. Loading
@@ -79,6 +82,19 @@ snapshots.
 - **INT-OP-003** Loading and setting the entry point are allowed again after a
   reset, until the next slice. The machine keeps its own copy of every image,
   to reload at reset.
+- **INT-OP-004** The initrd and the command line (BEH-BOOT-006) are given when
+  images may be loaded, and are kept across a reset as images are. The machine
+  holds one of each: giving another replaces the first, and an empty one
+  removes it. Either leaves the machine in its reset state, because the device
+  tree changes and may move. A command line is text of at most 65536 bytes
+  with no NUL in it.
+- **INT-OP-005** Loading a kernel is what selects a kernel boot (BEH-BOOT-007):
+  there is no other switch. It is allowed when images may be loaded, is kept
+  across a reset, and leaves the machine in its reset state. Another kernel
+  replaces the first; nothing removes one. The addresses of the kernel, the
+  initrd and the device tree are the machine's to choose and are not given by
+  the caller. Mixing the two boots is refused with the invalid-state status,
+  whichever came first.
 
 ### Running
 
@@ -145,7 +161,9 @@ snapshots.
   of another (`sstatus`, `sie`, `sip`, `fcsr`) are reported as the register
   that holds the state, and the counters, which every instruction changes,
   are not reported. A memory change is reported at the virtual address the
-  instruction stored to.
+  instruction stored to. An SBI call (BEH-SBI-001) is a retired `ecall`, and
+  memory it wrote is reported at its physical address, which is how the call
+  names it.
 - **INT-DBG-005** Enabling the trace must not change guest-visible behaviour.
 - **INT-DBG-009** Trace records accumulate inside the machine until the
   frontend reads them (INT-DEV-001), whole records at a time. So that they
@@ -277,6 +295,9 @@ zeroes for fixed fields, and no bytes.
 | 21 | Step | `mym_machine_step` | hart 32 | as Run |
 | 22 | Set trace | `mym_machine_set_trace` | enabled 32 | |
 | 23 | Trace read | `mym_machine_trace_read` | capacity 32 | bytes: whole trace records |
+| 24 | Load initrd | `mym_machine_load_initrd` | bytes | |
+| 25 | Set command line | `mym_machine_set_command_line` | bytes: the text, with no NUL | |
+| 26 | Load kernel | `mym_machine_load_kernel` | bytes | |
 
 `mym_version` is answered by the handshake. `mym_status_string` and
 `mym_machine_config_init` operate on no machine and have no request: a
@@ -295,8 +316,12 @@ A frontend must assume the machine process may be compromised by its guest
 - **INT-CLI-003** `mym run [options] <image>...` creates a machine, loads the
   images, connects the UART to standard input and output, runs slices until the
   guest powers off, and exits with the guest's exit code. Options set the
-  configuration fields, load raw images at stated addresses, and set the entry
-  point; `mym --help` lists them.
+  configuration fields, load raw images at stated addresses, set the entry
+  point, and give the initrd and the command line; `mym --help` lists them.
+- **INT-CLI-006** `mym run [options] --kernel <image>` is a kernel boot: it
+  needs no ELF image and no firmware, and takes neither an ELF image nor an
+  entry point. `--initrd` and `--append` give the initrd and the command line,
+  in either boot.
 - **INT-CLI-004** In `run` mode, end of input on standard input must not stop
   the machine. Any failure of mym itself (bad usage, an image that cannot be
   loaded, a fatal error, a guest left idle with no more input to come) exits

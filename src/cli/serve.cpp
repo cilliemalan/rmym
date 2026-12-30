@@ -8,6 +8,7 @@
 #include <cstring>
 #include <deque>
 #include <optional>
+#include <string>
 #include <thread>
 
 namespace mymcli {
@@ -129,7 +130,7 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
         return reply;
     }
     if (type < static_cast<std::uint16_t>(Type::hello) ||
-        type > static_cast<std::uint16_t>(Type::trace_read)) {
+        type > static_cast<std::uint16_t>(protocol::last_type)) {
         return status_only(MYM_ERROR_UNSUPPORTED);
     }
     if (!greeted_) {
@@ -180,6 +181,23 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
         const std::uint64_t address = reader.u64();
         return reader.complete() ? status_only(mym_machine_set_entry(machine, address))
                                  : malformed();
+    }
+    case Type::load_kernel: {
+        const auto kernel = reader.rest();
+        return status_only(mym_machine_load_kernel(machine, kernel.data(), kernel.size()));
+    }
+    case Type::load_initrd: {
+        const auto initrd = reader.rest();
+        return status_only(mym_machine_load_initrd(machine, initrd.data(), initrd.size()));
+    }
+    case Type::set_command_line: {
+        // The C API takes a string, which cannot hold the NUL that bytes can.
+        const auto bytes = reader.rest();
+        const std::string text(bytes.begin(), bytes.end());
+        if (text.find('\0') != std::string::npos) {
+            return malformed();
+        }
+        return status_only(mym_machine_set_command_line(machine, text.c_str()));
     }
     case Type::reset:
         return reader.complete() ? status_only(mym_machine_reset(machine)) : malformed();

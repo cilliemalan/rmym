@@ -36,6 +36,15 @@ public:
     /// Moves up to `capacity` transmitted bytes into `buffer`; returns how many.
     std::size_t take(u8* buffer, std::size_t capacity) noexcept;
 
+    /// Transmits bytes on the guest's behalf without touching a register, as
+    /// the SBI's debug console does (BEH-SBI-006). They join what the guest
+    /// transmits through the registers, in order.
+    void transmit(const u8* data, std::size_t size);
+
+    /// Moves up to `capacity` received bytes into `buffer` on the guest's
+    /// behalf, as its reads of the receive register would; returns how many.
+    std::size_t receive(u8* buffer, std::size_t capacity);
+
     /// The level of the interrupt line.
     bool interrupt_pending() const;
 

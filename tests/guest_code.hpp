@@ -10,6 +10,7 @@
 #include "core/platform.hpp"
 
 #include <cstddef>
+#include <cstring>
 #include <initializer_list>
 #include <span>
 #include <vector>
@@ -21,7 +22,7 @@ using mym::u64;
 
 // Register numbers by ABI name.
 inline constexpr u32 zero = 0, ra = 1, sp = 2, t0 = 5, t1 = 6, t2 = 7, s0 = 8, s1 = 9, a0 = 10,
-                     a1 = 11, a2 = 12, a3 = 13, a4 = 14, a5 = 15;
+                     a1 = 11, a2 = 12, a3 = 13, a4 = 14, a5 = 15, a6 = 16, a7 = 17;
 
 constexpr u32 imm(mym::i64 value) noexcept {
     return static_cast<u32>(value);
@@ -167,6 +168,50 @@ inline std::vector<mym::u8> bytes_of(std::initializer_list<mym::u32> words) {
         }
     }
     return bytes;
+}
+
+/// The size of the header a kernel begins with, and so where the first of
+/// its instructions is.
+inline constexpr std::size_t kernel_header_size = 64;
+
+/// A kernel for a kernel boot: the RISC-V boot image header, which begins
+/// with a jump over itself, and then the given instructions. `load_offset` is
+/// where it asks to be, from the start of RAM, and `image_size` the memory it
+/// claims, which a loader takes to be at least the file.
+inline std::vector<mym::u8> kernel_image(std::initializer_list<mym::u32> code, mym::u64 load_offset,
+                                         mym::u64 image_size = 0, mym::u64 flags = 0) {
+    std::vector<mym::u8> file(kernel_header_size);
+    mym::store_le<mym::u32>(file.data(), rv::jal(rv::zero, kernel_header_size));
+    mym::store_le<mym::u64>(file.data() + 8, load_offset);
+    mym::store_le<mym::u64>(file.data() + 16, image_size);
+    mym::store_le<mym::u64>(file.data() + 24, flags);
+    mym::store_le<mym::u32>(file.data() + 32, 2); // header version 0.2
+    std::memcpy(file.data() + 48, "RISCV\0\0", 8);
+    std::memcpy(file.data() + 56, "RSC\x05", 4);
+    const std::vector<mym::u8> words = bytes_of(code);
+    file.insert(file.end(), words.begin(), words.end());
+    return file;
+}
+
+/// A kernel that writes 'K' to the SBI's debug console and then shuts the
+/// system down through the SBI: a whole kernel boot in a dozen instructions.
+inline std::vector<mym::u8> greeting_kernel(mym::u64 load_offset) {
+    return kernel_image(
+        {
+            rv::lui(rv::a7, 0x44424), // "DBCN"
+            rv::addi(rv::a7, rv::a7, 0x34e),
+            rv::li(rv::a6, 2), // write a byte
+            rv::li(rv::a0, 'K'),
+            rv::ecall,
+            rv::lui(rv::a7, 0x53525), // "SRST"
+            rv::addi(rv::a7, rv::a7, 0x354),
+            rv::li(rv::a6, 0),
+            rv::li(rv::a0, 0), // shutdown
+            rv::li(rv::a1, 0), // for no reason
+            rv::ecall,
+            rv::spin(),
+        },
+        load_offset);
 }
 
 /// Loads instruction words at the start of RAM, where a machine without an

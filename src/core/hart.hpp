@@ -21,6 +21,8 @@ namespace jit {
 class Jit;
 } // namespace jit
 
+class Sbi;
+
 /// CSR addresses.
 namespace csr {
 inline constexpr u32 fflags = 0x001;
@@ -507,6 +509,17 @@ public:
     void set_store_logging(bool enabled) noexcept;
     std::vector<LoggedStore>& logged_stores() noexcept { return logged_stores_; }
 
+    /// Says that `size` bytes of RAM at a physical address, now at `bytes`,
+    /// were written on this hart's behalf by something other than a store of
+    /// its own: the SBI. They are logged for the trace like a store, at that
+    /// physical address, eight bytes at a time.
+    void note_stored(u64 physical, const u8* bytes, std::size_t size);
+
+    /// Gives the hart the SBI that answers its environment calls from S-mode,
+    /// or none, in which case they trap as the architecture says
+    /// (BEH-SBI-001). The SBI must outlive the hart's use of it.
+    void set_sbi(Sbi* sbi) noexcept { sbi_ = sbi; }
+
     /// Saves the calling thread's floating-point environment and installs the
     /// guest's: its rounding mode, and no exception flags raised. Guest
     /// arithmetic then accrues its flags in the host FPU (ADR-0002).
@@ -635,6 +648,7 @@ private:
     u32 id_;
     u32 instructions_per_tick_;
     Bus& bus_;
+    Sbi* sbi_ = nullptr;
     /// The TLBs for instruction fetches and for data accesses in the current
     /// mode. They differ in M-mode with mstatus.MPRV set.
     FetchTlbEntry* fetch_tlb_ = fetch_tlb[fetch_tlb_index(privilege::machine)];

@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Builds the guest for mym's Linux boot test (VER-SYS-002, BEH-BOOT-005):
-stock OpenSBI and a stock Linux kernel, pinned to release tags and built with
-no source patches, and an initramfs with a stock busybox shell, embedded in
-the kernel.
+"""Builds the guest for mym's Linux boot test (VER-SYS-002, BEH-BOOT-005,
+BEH-BOOT-010): stock OpenSBI and a stock Linux kernel, pinned to release tags
+and built with no source patches, and an initramfs with a stock busybox shell,
+embedded in the kernel.
 
     build_linux.py --work <scratch directory> --out <directory>
 
-writes exactly two files to --out:
+writes exactly three files to --out:
 
-    fw_jump.elf   OpenSBI, linked to run from 0x8000_0000
-    Image         the kernel with its initramfs, to be loaded at 0x8020_0000
+    Image         the kernel with its initramfs. `mym run --kernel Image` boots
+                  it with no firmware; under OpenSBI it is loaded at
+                  0x8020_0000
+    fw_jump.elf   OpenSBI, linked to run from 0x8000_0000, for the boot with
+                  firmware
+    initrd.cpio   a second, tiny initramfs holding one file, for the boot test
+                  to hand over with --initrd: the kernel unpacks it over the
+                  one it carries
 
 Everything is downloaded as a release archive whose SHA-256 is fixed below,
 and built with Clang and LLD as the cross toolchain, so no RISC-V GCC is
@@ -95,6 +101,12 @@ DIRECTORIES = {
     "lib": 0o755, "etc": 0o755, "dev": 0o755, "proc": 0o755, "sys": 0o755,
     "tmp": 0o1777, "root": 0o700, "run": 0o755,
 }
+
+# The one file of the initrd the boot test hands over, and what it says. The
+# kernel unpacks an initrd it is given over the initramfs it carries, so the
+# file is there only if mym placed the initrd and told the kernel where.
+INITRD_FILE = "etc/mym-initrd"
+INITRD_TEXT = "handed over by mym\n"
 
 # The line /init prints when user space is up, and the shell's prompt. The boot
 # test waits for both.
@@ -270,6 +282,14 @@ def build_initramfs(alpine, path):
         log(f"wrote {path.name}: {len(entries)} entries, {len(data)} bytes")
 
 
+def build_initrd():
+    """The initrd for --initrd: one file, in a directory the kernel's own
+    initramfs has already made."""
+    cpio = Cpio()
+    cpio.add(INITRD_FILE, 0o100644, INITRD_TEXT.encode())
+    return cpio.finish()
+
+
 def llvm_variable(clang):
     """The LLVM= value both OpenSBI's and the kernel's makefiles take, from the
     name of the Clang to use: `clang-22` gives `-22`, `/dir/clang` gives `/dir/`
@@ -410,8 +430,10 @@ def main():
     image = build_linux(linux_source, work / "build" / "linux", initramfs, llvm, arguments.jobs)
 
     arguments.out.mkdir(parents=True, exist_ok=True)
-    for built, name in ((firmware, "fw_jump.elf"), (image, "Image")):
-        if write_if_changed(arguments.out / name, built.read_bytes()):
+    outputs = (("fw_jump.elf", firmware.read_bytes()), ("Image", image.read_bytes()),
+               ("initrd.cpio", build_initrd()))
+    for name, data in outputs:
+        if write_if_changed(arguments.out / name, data):
             log(f"wrote {arguments.out / name}")
     log(f"done in {time.monotonic() - start:.0f} s")
 

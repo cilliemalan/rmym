@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <limits>
 
 #include "core/fp.hpp"
@@ -237,6 +238,18 @@ void Hart::set_store_logging(bool enabled) noexcept {
                 }
             }
         }
+    }
+}
+
+void Hart::note_stored(u64 physical, const u8* bytes, std::size_t size) {
+    if (!store_logging_) {
+        return;
+    }
+    for (std::size_t offset = 0; offset < size; offset += 8) {
+        const unsigned width = static_cast<unsigned>(std::min<std::size_t>(8, size - offset));
+        u64 value = 0;
+        std::memcpy(&value, bytes + offset, width);
+        logged_stores_.push_back(LoggedStore{physical + offset, value, width});
     }
 }
 

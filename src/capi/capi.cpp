@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <new>
 #include <span>
+#include <string_view>
 
 struct mym_machine {
     explicit mym_machine(const mym::MachineConfig& config) : machine(config) {}
@@ -167,6 +168,30 @@ mym_status mym_machine_set_entry(mym_machine* machine, uint64_t address) {
         return MYM_ERROR_INVALID_ARGUMENT;
     }
     return guarded([&] { machine->machine.set_entry(address); });
+}
+
+mym_status mym_machine_load_kernel(mym_machine* machine, const void* data, size_t size) {
+    if (machine == nullptr || !is_buffer(data, size)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] { machine->machine.load_kernel(bytes_of(data, size)); });
+}
+
+mym_status mym_machine_load_initrd(mym_machine* machine, const void* data, size_t size) {
+    if (machine == nullptr || !is_buffer(data, size)) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] { machine->machine.load_initrd(bytes_of(data, size)); });
+}
+
+mym_status mym_machine_set_command_line(mym_machine* machine, const char* text) {
+    if (machine == nullptr) {
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        machine->machine.set_command_line(text != nullptr ? std::string_view(text)
+                                                          : std::string_view());
+    });
 }
 
 mym_status mym_machine_reset(mym_machine* machine) {

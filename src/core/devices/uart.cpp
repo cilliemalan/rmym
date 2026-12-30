@@ -181,6 +181,21 @@ void Uart::supply(const u8* data, std::size_t size) {
     drive_interrupt();
 }
 
+void Uart::transmit(const u8* data, std::size_t size) {
+    const std::lock_guard lock(mutex_);
+    transmit_.insert(transmit_.end(), data, data + size);
+}
+
+std::size_t Uart::receive(u8* buffer, std::size_t capacity) {
+    const std::lock_guard lock(mutex_);
+    const std::size_t count = std::min(capacity, receive_.size());
+    const auto end = receive_.begin() + static_cast<std::ptrdiff_t>(count);
+    std::copy(receive_.begin(), end, buffer);
+    receive_.erase(receive_.begin(), end);
+    drive_interrupt(); // the received-data interrupt falls once the queue is empty
+    return count;
+}
+
 std::size_t Uart::take(u8* buffer, std::size_t capacity) noexcept {
     const std::lock_guard lock(mutex_);
     const std::size_t count = std::min(capacity, transmit_.size() - transmit_taken_);

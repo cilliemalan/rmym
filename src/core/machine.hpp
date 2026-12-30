@@ -5,6 +5,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/bits.hpp"
@@ -15,6 +17,7 @@
 #include "core/devices/uart.hpp"
 #include "core/hart.hpp"
 #include "core/platform.hpp"
+#include "core/sbi.hpp"
 
 namespace mym {
 
@@ -117,6 +120,12 @@ inline constexpr std::size_t buffer_limit = std::size_t{1} << 20;
 /// One hart, run on the caller's thread, by the interpreter and, where the
 /// tier policy and the host allow, by compiled code.
 ///
+/// A machine boots in one of two ways. In firmware boot, which is what it
+/// does unless a kernel is loaded, the images are all there is: the hart
+/// starts in M-mode at their entry point. In kernel boot the machine places a
+/// kernel, starts it in S-mode, and is itself the SBI the kernel calls
+/// (BEH-BOOT-007).
+///
 /// Operations that are refused throw Error and leave the machine unchanged.
 /// Apart from request_stop, a machine is used by one thread at a time
 /// (INT-C-002).
@@ -146,12 +155,38 @@ public:
     /// Overrides the entry point.
     void set_entry(u64 address);
 
+    /// Loads a kernel, a flat RISC-V boot image, where its header asks to be,
+    /// and makes this a kernel boot. It replaces any earlier kernel, and
+    /// leaves the machine in its reset state. Refused with invalid_state if
+    /// the machine has an ELF image or a stated entry point, which make it a
+    /// firmware boot; those are refused in turn once it has a kernel.
+    void load_kernel(std::span<const u8> file);
+
+    /// Whether a kernel is loaded.
+    bool kernel_boot() const noexcept { return kernel_.has_value(); }
+
+    /// Supplies the initrd, which the machine places below the device tree
+    /// and names in it (BEH-BOOT-006). It replaces any earlier one, and an
+    /// empty one means none. Like set_command_line, it leaves the machine in
+    /// its reset state: the device tree changes, and may move.
+    void load_initrd(std::span<const u8> bytes);
+
+    /// Sets the command line the device tree carries (BEH-BOOT-003). It
+    /// replaces any earlier one, and an empty one means none.
+    void set_command_line(std::string_view text);
+
     /// Returns the machine to its reset state with its images reloaded.
     void reset();
 
-    /// Where in guest memory the device tree is, which is also the end of the
-    /// memory images may occupy.
-    u64 device_tree_address() const noexcept { return device_tree_address_; }
+    /// Where in guest memory the device tree is.
+    u64 device_tree_address() const noexcept { return layout_.device_tree_address; }
+
+    /// Where in guest memory the initrd is, if there is one.
+    u64 initrd_address() const noexcept { return layout_.initrd_address; }
+
+    /// The end of the memory images may occupy: where what the machine places
+    /// itself, at the top of RAM, begins.
+    u64 images_end() const noexcept { return layout_.images_end; }
 
     // --- Running --------------------------------------------------------------
 
@@ -230,10 +265,29 @@ private:
         u64 zero_tail = 0;
     };
 
+    /// What the machine places at the top of RAM itself, and where
+    /// (BEH-BOOT-003, BEH-BOOT-006). It follows from the configuration, the
+    /// size of the initrd and the command line.
+    struct Layout {
+        std::vector<u8> device_tree;
+        u64 device_tree_address = 0;
+        u64 initrd_address = 0;
+        u64 images_end = 0;
+    };
+
+    /// The kernel of a kernel boot, and the memory it occupies.
+    struct Kernel {
+        std::vector<u8> bytes;
+        u64 address = 0;
+        u64 memory_size = 0;
+    };
+
     void require_fresh() const;
     void require_fits(u64 address, u64 size) const;
     void require_hart(u32 hart) const;
-    void place(const Image& image);
+    Layout plan(u64 initrd_size, std::string_view command_line) const;
+    void require_room(const Layout& layout) const;
+    void place(u64 address, std::span<const u8> bytes, u64 zero_tail = 0);
     u64 entry() const noexcept;
     RunResult advance(u64 end, bool stepping);
     StopReason run_hart(u64 end, bool stepping);
@@ -246,14 +300,17 @@ private:
     Uart uart_;
     Clint clint_;
     Power power_;
+    Sbi sbi_;
     Hart hart_;
     Plic plic_;
     /// Null if the interpreter runs everything.
     std::unique_ptr<jit::Jit> jit_;
 
-    std::vector<u8> device_tree_;
-    u64 device_tree_address_ = 0;
+    Layout layout_;
     std::vector<Image> images_;
+    std::optional<Kernel> kernel_;
+    std::vector<u8> initrd_;
+    std::string command_line_;
     std::optional<u64> elf_entry_;
     std::optional<u64> explicit_entry_;
 

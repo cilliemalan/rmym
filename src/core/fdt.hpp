@@ -40,6 +40,13 @@ private:
 struct DeviceTreeConfig {
     u64 ram_size = 0;
     u32 hart_count = 1;
+    /// The kernel's command line, `/chosen/bootargs`. None if empty.
+    std::string_view command_line;
+    /// Where the initrd is in guest memory, `/chosen/linux,initrd-start` and
+    /// `-end`. None if the two are equal. The size of the tree does not
+    /// depend on the addresses, only on whether there is an initrd.
+    u64 initrd_start = 0;
+    u64 initrd_end = 0;
 };
 
 /// Builds the device tree describing a mym machine (BEH-BOOT-003).

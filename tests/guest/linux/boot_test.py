@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
-"""The Linux boot test (VER-SYS-002): boots stock OpenSBI and a stock Linux
-kernel on mym to a shell from an initramfs (BEH-BOOT-005), runs a fixed script
-at the prompt, and powers the machine off, which must make `mym run` exit with
-status 0. build_linux.py builds the two guest files.
+"""The Linux boot test (VER-SYS-002): boots a stock Linux kernel on mym to a
+shell from an initramfs, runs a fixed script at the prompt, and powers the
+machine off, which must make `mym run` exit with status 0. It does so twice,
+with the same kernel:
 
-    boot_test.py <path to mym> <fw_jump.elf> <Image>
+    firmware   under stock OpenSBI, which mym runs as it does any guest
+               (BEH-BOOT-005)
+    kernel     with no firmware: `mym run --kernel`, where mym starts the
+               kernel itself and is its SBI (BEH-BOOT-010, BEH-SBI-001)
+
+Both are handed an initrd and a command line, which the script looks for from
+inside the guest (BEH-BOOT-003, BEH-BOOT-006). build_linux.py builds the guest
+files.
+
+    boot_test.py <path to mym> <directory build_linux.py wrote to>
 
 The guest's console is mym's standard input and output. On failure the whole
 console is printed.
 """
 
 import argparse
+import pathlib
 import queue
 import re
 import subprocess
@@ -18,10 +28,18 @@ import sys
 import threading
 import time
 
-# Where build_linux.py tells OpenSBI the kernel is, and what its /init prints.
+# Where build_linux.py tells OpenSBI the kernel is, what its /init prints, and
+# the file of the initrd it writes for this test to hand over.
 KERNEL_ADDR = 0x8020_0000
 INIT_MARKER = "mym-linux: init"
 PROMPT = "mym# "
+INITRD_FILE = "/etc/mym-initrd"
+INITRD_TEXT = "handed over by mym"
+
+# The command line each boot hands over. It replaces the one the kernel was
+# built with, so it names the consoles again; the last word tells the boots
+# apart from inside the guest.
+COMMAND_LINE = "earlycon=sbi console=ttyS0 mym.boot={boot}"
 
 # Typed first. `r` runs a command between two marker lines, the second with the
 # command's exit status. The shell echoes what is typed, so the markers are
@@ -55,7 +73,7 @@ def counted(pattern):
 SCRIPT = [
     # The kernel runs, as the architecture the machine claims to be.
     ("r 'uname -m'", equals("riscv64")),
-    # It booted through OpenSBI, and found mym's extensions in the device tree.
+    # It found an SBI, and mym's extensions in the device tree.
     ("r 'dmesg | grep -c \"SBI specification\"'", equals("1")),
     ("r 'grep isa /proc/cpuinfo'", contains("rv64imafdc", "_zba", "_zbb", "_sstc")),
     # The shell computes, forks and pipes.
@@ -76,6 +94,33 @@ SCRIPT = [
     ("r 'grep ttyS0 /proc/interrupts'",
      counted(r"^\s*\d+:\s+(\d+)\s+SiFive PLIC\s+10\s+\S+\s+ttyS0")),
 ]
+
+
+# What each boot adds to the script. The firmware boot found OpenSBI. The
+# kernel boot found mym: its version of the specification, its implementation
+# ID, and the extensions it has and has not (BEH-SBI-002, BEH-SBI-003); and
+# its early console, which is the SBI's debug console (BEH-SBI-006), came up.
+BOOT_SCRIPT = {
+    "firmware": [
+        ("r 'dmesg | grep -c \"SBI implementation ID=0x1 \"'", equals("1")),
+    ],
+    "kernel": [
+        ("r 'dmesg | grep -c \"SBI specification v2.0 detected\"'", equals("1")),
+        ("r 'dmesg | grep -c \"SBI implementation ID=0x6d796d \"'", equals("1")),
+        ("r 'dmesg | grep -c -E \"SBI (TIME|SRST|DBCN) extension detected\"'", equals("3")),
+        ("r 'dmesg | grep -c -E \"SBI (IPI|RFENCE|FWFT) extension detected\"; true'",
+         equals("0")),
+        ("r 'dmesg | grep -c \"bootconsole .sbi0. enabled\"'", equals("1")),
+    ],
+}
+
+
+def handed_over(boot):
+    """What both boots check of the command line and the initrd."""
+    return [
+        ("r 'cat /proc/cmdline'", equals(COMMAND_LINE.format(boot=boot))),
+        (f"r 'cat {INITRD_FILE}'", equals(INITRD_TEXT)),
+    ]
 
 
 class Failure(Exception):
@@ -138,12 +183,16 @@ class Console:
         return self.process.wait()
 
 
-def boot_and_run(console):
+def reach_the_shell(console):
     console.expect(re.escape(INIT_MARKER), "init to start")
     console.expect(re.escape(PROMPT), "the first shell prompt")
     console.send(SETUP)
     console.expect(re.escape(PROMPT), "the shell prompt")
-    for line, check in SCRIPT:
+
+
+def boot_and_run(console, boot):
+    reach_the_shell(console)
+    for line, check in SCRIPT + handed_over(boot) + BOOT_SCRIPT[boot]:
         console.send(line)
         result = console.expect(RESULT, f"the result of: {line}")
         output, status = result[1].replace("\r", ""), int(result[2])
@@ -152,42 +201,39 @@ def boot_and_run(console):
             raise Failure(f"exit status {status} from: {line}")
         if not check(output):
             raise Failure(f"unexpected output {output!r} from: {line}")
-        print(f"boot_test: ok: {line}", flush=True)
+        print(f"boot_test: {boot}: ok: {line}", flush=True)
+    if boot == "kernel":
+        # BEH-SBI-005: Linux reboots through the SBI when there is one, and
+        # the machine comes up again as it first did.
+        console.send("reboot -f")
+        reach_the_shell(console)
+        print(f"boot_test: {boot}: ok: reboot -f", flush=True)
     console.send("poweroff -f")
     status = console.drain()
     if status != 0:
         raise Failure(f"mym exited with status {status} after poweroff, not 0")
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Boots Linux on mym to a shell, runs a fixed script and powers off "
-                    "(VER-SYS-002).")
-    parser.add_argument("mym", help="the mym executable")
-    parser.add_argument("firmware", help="OpenSBI's fw_jump.elf, from build_linux.py")
-    parser.add_argument("image", help="the kernel Image, from build_linux.py")
-    parser.add_argument("--timeout", type=float, default=600,
-                        help="seconds allowed for the whole test (default %(default)s)")
-    parser.add_argument("--ram", type=int, help="RAM in MiB, instead of mym's default")
-    parser.add_argument("--mym-option", action="append", default=[], metavar="OPTION",
-                        help="another option for `mym run`, such as --mym-option=--tier --mym-option=jit")
-    parser.add_argument("--show-console", action="store_true",
-                        help="print the guest console even when the test passes")
-    arguments = parser.parse_args()
-
-    command = [arguments.mym, "run", arguments.firmware,
-               "--raw", f"{KERNEL_ADDR:#x}={arguments.image}"]
+def run_boot(arguments, boot):
+    """Boots once. Returns the failure, or None, and the console's text."""
+    guest = arguments.guest
+    command = [arguments.mym, "run"]
+    if boot == "firmware":
+        command += [str(guest / "fw_jump.elf"), "--raw", f"{KERNEL_ADDR:#x}={guest / 'Image'}"]
+    else:
+        command += ["--kernel", str(guest / "Image")]
+    command += ["--initrd", str(guest / "initrd.cpio"),
+                "--append", COMMAND_LINE.format(boot=boot)]
     if arguments.ram is not None:
         command += ["--ram", str(arguments.ram)]
     command += arguments.mym_option
 
-    start = time.monotonic()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
-    console = Console(process, start + arguments.timeout)
+    console = Console(process, time.monotonic() + arguments.timeout)
     failure = None
     try:
-        boot_and_run(console)
+        boot_and_run(console, boot)
     except Failure as error:
         failure = str(error)
     except BrokenPipeError:
@@ -196,15 +242,45 @@ def main():
         if process.poll() is None:
             process.kill()
             process.wait()
+    return failure, console.text
 
-    elapsed = time.monotonic() - start
-    if failure or arguments.show_console:
-        print("--- guest console ---")
-        print(console.text.replace("\r\n", "\n"))
-        print("--- end of guest console ---")
-    if failure:
-        sys.exit(f"boot_test: FAILED after {elapsed:.1f} s: {failure}")
-    print(f"boot_test: passed in {elapsed:.1f} s")
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Boots Linux on mym to a shell, runs a fixed script and powers off, "
+                    "under OpenSBI and with no firmware (VER-SYS-002).")
+    parser.add_argument("mym", help="the mym executable")
+    parser.add_argument("guest", type=pathlib.Path,
+                        help="the directory build_linux.py wrote fw_jump.elf, Image and "
+                             "initrd.cpio to")
+    parser.add_argument("--boot", choices=("firmware", "kernel"), action="append",
+                        help="boot only this way (default: both, one after the other)")
+    parser.add_argument("--timeout", type=float, default=600,
+                        help="seconds allowed for each boot (default %(default)s)")
+    parser.add_argument("--ram", type=int, help="RAM in MiB, instead of mym's default")
+    parser.add_argument("--mym-option", action="append", default=[], metavar="OPTION",
+                        help="another option for `mym run`, such as --mym-option=--tier "
+                             "--mym-option=jit")
+    parser.add_argument("--show-console", action="store_true",
+                        help="print the guest console even when the test passes")
+    arguments = parser.parse_args()
+
+    failed = []
+    for boot in arguments.boot or ("firmware", "kernel"):
+        start = time.monotonic()
+        failure, text = run_boot(arguments, boot)
+        elapsed = time.monotonic() - start
+        if failure or arguments.show_console:
+            print(f"--- guest console, {boot} boot ---")
+            print(text.replace("\r\n", "\n"))
+            print("--- end of guest console ---")
+        if failure:
+            failed.append(boot)
+            print(f"boot_test: {boot}: FAILED after {elapsed:.1f} s: {failure}", flush=True)
+        else:
+            print(f"boot_test: {boot}: passed in {elapsed:.1f} s", flush=True)
+    if failed:
+        sys.exit(f"boot_test: FAILED: {', '.join(failed)}")
 
 
 if __name__ == "__main__":

@@ -64,6 +64,17 @@ The memory that holds compiled code. It has a fixed size, and when it fills, all
 Guest code or data that the frontend loads into a machine's memory before the first slice.
 _Avoid_: ROM, binary, payload
 
+**Firmware boot**:
+The boot of a machine whose guest supplies everything that runs: its harts start in M-mode at the entry point of the images. What a machine does unless a kernel is loaded.
+
+**Kernel boot**:
+The boot of a machine into which the frontend loaded a kernel: mym places it, starts it in S-mode and answers its SBI calls itself, so that no firmware is needed.
+_Avoid_: Direct boot, direct kernel boot
+
+**Kernel**:
+The flat RISC-V boot image (`Image`) that kernel boot starts. Any guest that carries that header and follows that convention, not only Linux.
+_Avoid_: vmlinux, payload
+
 **Stop reason**:
 Why a slice ended and control returned to the frontend, such as budget exhausted, all harts idle, breakpoint, guest power-off, or fatal machine error.
 _Avoid_: Exit code, halt cause
