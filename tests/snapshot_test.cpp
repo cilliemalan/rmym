@@ -448,8 +448,9 @@ TEST(Snapshot, SurvivesASnapshotThatWasChanged) {
     const std::vector<u8> snapshot = busy_snapshot();
     // Everything before RAM, which is where the fields are, and a sample of
     // the rest.
+    static constexpr u8 ram_tag[] = {'R', 'A', 'M', ' '};
     const auto ram =
-        std::search(snapshot.begin(), snapshot.end(), std::begin("RAM "), std::begin("RAM ") + 4);
+        std::search(snapshot.begin(), snapshot.end(), std::begin(ram_tag), std::end(ram_tag));
     const auto fields = static_cast<std::size_t>(ram - snapshot.begin());
     ASSERT_LT(fields, snapshot.size());
     unsigned made = 0;
