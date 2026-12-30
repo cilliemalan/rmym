@@ -81,9 +81,9 @@ Benchmarks are a sixth activity, tracked but not a gate.
   privileged tests of every implemented extension, including the Zicfilp set.
   Expected results come from the suite's own reference flow configured to match
   mym's implementation-defined choices. That configuration, and how to
-  generate and run the tests, is in `tests/guest/act`. It is run by hand for
-  now: generating the tests needs the Sail model and takes minutes, and it is
-  not yet part of CI.
+  generate and run the tests, is in `tests/guest/act`. Generating the tests
+  needs the Sail model and is slow, so CI generates them only when a pin or
+  that configuration changes, and otherwise runs the ones it kept.
 - **VER-SUITE-003** A test excluded from either suite is listed in the
   repository with the requirement that justifies it, in
   `tests/guest/exclusions.txt` and `tests/guest/act/exclusions.txt`. The only lasting exclusions expected are tests
@@ -201,15 +201,18 @@ Benchmarks are a sixth activity, tracked but not a gate.
   Linux only, with Clang and LLD as the cross toolchain, at a version fixed in
   the CI workflow (currently 22). mym's own guest programs write landing pads
   as instruction words, so they need no particular assembler support.
-- **VER-CI-002** The Linux CI job builds the guest binaries and the Spike
-  reference traces and publishes both as an artifact. The macOS and Windows jobs
-  download that artifact, so every host runs identical guest binaries against
-  identical reference output.
+- **VER-CI-002** A Linux CI job builds the guest binaries and the Spike
+  reference traces, and another the riscv-arch-test programs, and each
+  publishes them as an artifact. The job for every host downloads those
+  artifacts, so every host runs identical guest binaries against identical
+  reference output.
 - **VER-CI-003** CI runs pillars 1 to 4 and the test kernel on every change, on
   Linux, macOS and Windows, on both x86-64 and AArch64 where the CI service
   offers them. A host without a JIT backend runs the interpreter-only subset.
+  The hosts are Linux and Windows on both architectures, and macOS on AArch64.
 - **VER-CI-004** The Linux boot, the long fuzzing runs and the benchmarks run on
-  a schedule.
+  a schedule, weekly, and when started by hand. The Linux boot is built once, on
+  Linux, and booted on every host of VER-CI-003.
 - **VER-CI-005** A milestone is complete when every pillar it names passes on
   every supported host with no excluded test other than those listed under
   VER-SUITE-003 and VER-DIFF-004.

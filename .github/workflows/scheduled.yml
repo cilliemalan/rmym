@@ -1,0 +1,84 @@
+name: Scheduled
+
+# What is too slow to build on every change (VER-CI-004): the Linux boot test.
+# It also runs when started by hand.
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds OpenSBI and the kernel once, on Linux. Every host then boots the
+  # same two files.
+  linux-guest:
+    name: OpenSBI and Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the guest
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: linux-out
+          key: linux-guest-${{ hashFiles('tests/guest/linux/build_linux.py', 'tests/guest/linux/linux.config') }}-clang-22
+      - name: Install the guest toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y lld-22 flex bison bc
+      - name: Build OpenSBI and Linux
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python3 tests/guest/linux/build_linux.py --work "$RUNNER_TEMP/linux-work" --out linux-out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-guest
+          path: linux-out
+          retention-days: 7
+
+  linux-boot:
+    name: Linux boot, ${{ matrix.name }}
+    needs: linux-guest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04, cc: gcc, cxx: g++ }
+          - { name: Linux AArch64, os: ubuntu-24.04-arm, cc: gcc, cxx: g++ }
+          - { name: macOS, os: macos-15, cc: cc, cxx: c++ }
+          - { name: Windows, os: windows-2022, cc: cl, cxx: cl, msvc: x64 }
+          - { name: Windows AArch64, os: windows-11-arm, cc: cl, cxx: cl, msvc: arm64 }
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up the MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc }}
+      - name: Choose Python
+        run: echo "PYTHON=$([ "$RUNNER_OS" = Windows ] && echo python || echo python3)" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake --preset release
+      - name: Build
+        run: cmake --build --preset release --target mym
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-guest
+          path: linux-out
+      - name: Boot Linux
+        run: >
+          $PYTHON tests/guest/linux/boot_test.py
+          ./build/release/bin/mym linux-out/fw_jump.elf linux-out/Image

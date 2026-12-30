@@ -58,4 +58,6 @@ build/release/bin/mym run /path/to/out/fw_jump.elf --raw 0x80200000=/path/to/out
 ```
 
 It is run on a schedule rather than on every change (VER-CI-004), because of
-the build it needs.
+the build it needs: `.github/workflows/scheduled.yml` builds the two files once
+a week on Linux, or when started by hand, and boots them on every supported
+host.

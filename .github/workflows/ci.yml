@@ -63,9 +63,64 @@ jobs:
           path: guest-artifact
           retention-days: 7
 
+  # Generates the riscv-arch-test programs, once, on Linux (VER-SUITE-002).
+  # They depend only on the pins and on the description of the machine in
+  # tests/guest/act, so they are kept in a cache under a key made of those, and
+  # generated again, which takes most of an hour here, only when one changes.
+  arch-tests:
+    name: riscv-arch-test programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the pins
+        id: pins
+        run: |
+          echo "act=$(cat tests/guest/act/riscv-arch-test.pin)" >> "$GITHUB_OUTPUT"
+          echo "sail=$(cat tests/guest/act/sail.pin)" >> "$GITHUB_OUTPUT"
+      - name: Restore the programs
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: act-work/mym-rv64/elfs
+          key: arch-tests-${{ hashFiles('tests/guest/act/*.pin', 'tests/guest/act/mym-rv64/**') }}-clang-22
+      - name: Install the guest toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y lld-22
+      - name: Install riscv-arch-test and the Sail model
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q "$RUNNER_TEMP/riscv-arch-test"
+          cd "$RUNNER_TEMP/riscv-arch-test"
+          git fetch -q --depth 1 https://github.com/riscv/riscv-arch-test.git ${{ steps.pins.outputs.act }}
+          git checkout -q FETCH_HEAD
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q -e framework -e generators/testgen -e generators/coverage
+          mkdir "$RUNNER_TEMP/sail"
+          curl --silent --show-error --fail --location \
+            "https://github.com/riscv/sail-riscv/releases/download/${{ steps.pins.outputs.sail }}/sail-riscv-$(uname)-$(arch).tar.gz" \
+            | tar xz --directory="$RUNNER_TEMP/sail" --strip-components=1
+      - name: Generate the programs
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          export PATH="/usr/lib/llvm-22/bin:$RUNNER_TEMP/sail/bin:$PATH"
+          make -C "$RUNNER_TEMP/riscv-arch-test" UV= MISE= JOBS="$(nproc)" \
+            WORKDIR="$GITHUB_WORKSPACE/act-work" \
+            CONFIG_FILES="$GITHUB_WORKSPACE/tests/guest/act/mym-rv64/test_config.yaml"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch-tests
+          path: act-work/mym-rv64/elfs
+          retention-days: 7
+
   build:
     name: ${{ matrix.name }}
-    needs: guests
+    needs: [guests, arch-tests]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -76,8 +131,11 @@ jobs:
           - { name: Linux Clang sanitizers, os: ubuntu-24.04, preset: asan, cc: clang, cxx: clang++ }
           # The thread sanitizer needs address-space randomisation off on current kernels.
           - { name: Linux Clang thread sanitizer, os: ubuntu-24.04, preset: tsan, cc: clang, cxx: clang++, wrap: 'setarch x86_64 -R' }
+          - { name: Linux GCC AArch64, os: ubuntu-24.04-arm, preset: debug, cc: gcc, cxx: g++ }
+          # macos-15 is AArch64.
           - { name: macOS AppleClang, os: macos-15, preset: debug, cc: cc, cxx: c++ }
-          - { name: Windows MSVC, os: windows-2022, preset: msvc, cc: cl, cxx: cl }
+          - { name: Windows MSVC, os: windows-2022, preset: msvc, cc: cl, cxx: cl, msvc: x64 }
+          - { name: Windows MSVC AArch64, os: windows-11-arm, preset: msvc, cc: cl, cxx: cl, msvc: arm64 }
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
@@ -89,6 +147,8 @@ jobs:
       - name: Set up the MSVC environment
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc }}
       - name: Choose Python
         run: echo "PYTHON=$([ "$RUNNER_OS" = Windows ] && echo python || echo python3)" >> "$GITHUB_ENV"
       - name: Configure
@@ -114,6 +174,15 @@ jobs:
           --harness ./build/${{ matrix.preset }}/bin/mymharness
           --guests guest-artifact/guests
           --logs guest-artifact/guest-logs
+      - uses: actions/download-artifact@v8
+        with:
+          name: arch-tests
+          path: arch-tests
+      - name: riscv-arch-test
+        if: matrix.preset != 'tsan'
+        run: >
+          $PYTHON tests/guest/act/run_arch_tests.py arch-tests
+          --mym ./build/${{ matrix.preset }}/bin/mym
       - name: Requirement coverage
         if: matrix.name == 'Linux GCC'
         run: >

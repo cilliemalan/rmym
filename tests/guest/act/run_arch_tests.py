@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the riscv-arch-test (ACT4) self-checking ELFs on mym.
 
-Every *.elf under the ELF directory is run with `timeout <seconds> mym run <elf>`.
+Every *.elf under the ELF directory is run with `mym run <elf>`, for at most
+`--timeout` seconds.
 A test passes when mym exits with code 0 and the guest printed the
 "RVCP-SUMMARY: TEST PASSED" line on its console. Failures are printed with
 the tail of the guest's console output.
@@ -17,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +27,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent.parent
 PASS_MARKER = "RVCP-SUMMARY: TEST PASSED"
-TIMEOUT_EXIT = 124  # exit status of timeout(1) when the time limit is reached
 
 
 @dataclass(frozen=True)
@@ -64,15 +63,21 @@ def read_exclusions(path: Path) -> dict[str, Exclusion]:
     return exclusions
 
 
-def run_one(elf: Path, mym: Path, timeout_exe: str, seconds: int) -> Result:
-    command = [timeout_exe, "--kill-after=5", str(seconds), str(mym), "run", str(elf)]
-    completed = subprocess.run(
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
+def run_one(elf: Path, mym: Path, seconds: int) -> Result:
+    name = elf.name.removesuffix(".elf")
+    try:
+        completed = subprocess.run(
+            [str(mym), "run", str(elf)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as expired:
+        # subprocess.run has killed mym by now.
+        output = (expired.stdout or b"").decode("utf-8", errors="replace")
+        return Result(elf, name, False, f"no result within {seconds} s", output)
     output = completed.stdout.decode("utf-8", errors="replace")
     code = completed.returncode
     marker = PASS_MARKER in output
@@ -80,17 +85,13 @@ def run_one(elf: Path, mym: Path, timeout_exe: str, seconds: int) -> Result:
         status = "passed"
     elif code == 0:
         status = "exit code 0 without the pass message"
-    elif code == TIMEOUT_EXIT and "RVCP-SUMMARY" not in output:
-        # mym clamps guest exit codes to 124, so 124 with a summary line is
-        # the guest's own exit code. Without one it is the time limit.
-        status = f"no result within {seconds} s (or guest exit code 124)"
     elif code < 0 or code > 125:
         status = f"mym was killed (status {code})"
     elif code == 125:
         status = "mym failed (exit code 125)"
     else:
         status = f"guest exit code {code}"
-    return Result(elf, elf.name.removesuffix(".elf"), code == 0 and marker, status, output)
+    return Result(elf, name, code == 0 and marker, status, output)
 
 
 def tail(text: str, lines: int) -> str:
@@ -113,10 +114,6 @@ def main() -> int:
     parser.add_argument("--output-lines", type=int, default=12, help="console lines shown per failure (default: 12)")
     arguments = parser.parse_args()
 
-    timeout_exe = shutil.which("timeout")
-    if timeout_exe is None:
-        print("error: timeout(1) was not found on PATH", file=sys.stderr)
-        return 2
     if not arguments.mym.is_file():
         print(f"error: mym executable not found: {arguments.mym}", file=sys.stderr)
         return 2
@@ -127,7 +124,7 @@ def main() -> int:
     exclusions = read_exclusions(arguments.exclusions)
 
     with ThreadPoolExecutor(max_workers=max(arguments.jobs, 1)) as pool:
-        results = list(pool.map(lambda elf: run_one(elf, arguments.mym, timeout_exe, arguments.timeout), elfs))
+        results = list(pool.map(lambda elf: run_one(elf, arguments.mym, arguments.timeout), elfs))
 
     passed = [r for r in results if r.passed]
     failed = [r for r in results if not r.passed]

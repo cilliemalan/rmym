@@ -9,11 +9,17 @@ runs those ELFs on mym.
 
 | Pinned | Version |
 |---|---|
-| riscv-arch-test | commit `5cea4c08876c1844c827a878987c8d2f8b8cd305` |
-| Sail RISC-V model (`sail_riscv_sim`) | 0.17.1 |
+| riscv-arch-test | commit `5cea4c08876c1844c827a878987c8d2f8b8cd305` (`riscv-arch-test.pin`) |
+| Sail RISC-V model (`sail_riscv_sim`) | 0.17.1 (`sail.pin`) |
 | Compiler | LLVM/Clang 22 with the RISC-V backend and `ld.lld` |
 
-Also needed: Python 3.11 or later, `make`, `git`, and `timeout` from coreutils.
+Also needed, to generate the tests: Python 3.11 or later, `make` and `git`.
+Running them needs only Python.
+
+CI does all of this (`.github/workflows/ci.yml`): one job generates the ELFs on
+Linux, and every host runs them. The ELFs depend only on the two pins and on
+`mym-rv64/`, so CI keeps them and generates them again only when one of those
+changes.
 
 ## Files
 
@@ -95,7 +101,7 @@ cmake --build --preset release      # from $MYM_REPO, if mym is not built
 python3 "$MYM_REPO/tests/guest/act/run_arch_tests.py" "$ACT/work/mym-rv64/elfs"
 ```
 
-Each ELF is run as `timeout 60 mym run <elf>`, all CPUs at once. A test passes
+Each ELF is run as `mym run <elf>` for at most 60 seconds, all CPUs at once. A test passes
 when mym exits with code 0 and the guest printed `RVCP-SUMMARY: TEST PASSED`.
 The script prints each failure with the guest's diagnostic output and then the
 counts. It exits with 1 if a test fails that is not listed in `exclusions.txt`.
