@@ -17,6 +17,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(mymtest
     capi_test.cpp
     decode_test.cpp
+    device_tree.hpp
     devices_test.cpp
     elf_test.cpp
     extensions_test.cpp

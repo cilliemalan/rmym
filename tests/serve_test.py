@@ -20,10 +20,11 @@ REPLY = 1
 # Message types.
 (HELLO, CREATE, DESTROY, LOAD_ELF, LOAD_RAW, SET_ENTRY, RESET, RUN, REQUEST_STOP, UART_WRITE,
  UART_READ, READ_REGISTER, WRITE_REGISTER, READ_CSR, WRITE_CSR, READ_MEMORY, WRITE_MEMORY,
- TRANSLATE, ADD_BREAKPOINT, REMOVE_BREAKPOINT, STEP, SET_TRACE, TRACE_READ) = range(1, 24)
+ TRANSLATE, ADD_BREAKPOINT, REMOVE_BREAKPOINT, STEP, SET_TRACE, TRACE_READ, LOAD_INITRD,
+ SET_COMMAND_LINE) = range(1, 26)
 
 # Statuses and stop reasons, as in mym.h.
-OK, INVALID_ARGUMENT, INVALID_STATE, UNSUPPORTED = 0, 1, 4, 5
+OK, INVALID_ARGUMENT, INVALID_STATE, UNSUPPORTED, INVALID_IMAGE = 0, 1, 4, 5, 6
 STOP_BUDGET, STOP_POWER_OFF, STOP_REQUESTED = 0, 3, 5
 
 RAM_BASE = 0x8000_0000
@@ -189,6 +190,37 @@ class Tests:
         self.check("the process exits once its machine is destroyed",
                    child.process.wait(timeout=TIMEOUT) == 0)
 
+    # INT-OP-004, BEH-BOOT-003, BEH-BOOT-006: the initrd and the command line
+    # reach guest memory, where the device tree the hart is handed says.
+    def initrd_and_command_line(self, child):
+        child.start()
+        initrd = bytes(range(1, 201))
+        status, _ = child.call(LOAD_INITRD, initrd)
+        self.check("load an initrd", status == OK, status)
+        status, _ = child.call(SET_COMMAND_LINE, b"console=ttyS0 mym.test=1")
+        self.check("set the command line", status == OK, status)
+        _, rest = child.call(READ_REGISTER, struct.pack("<II", 0, 11))
+        tree = struct.unpack("<Q", rest)[0]
+        _, header = child.call(READ_MEMORY, struct.pack("<QI", tree, 8))
+        magic, size = struct.unpack(">II", header)
+        _, blob = child.call(READ_MEMORY, struct.pack("<QI", tree, size))
+        self.check("the hart is handed a device tree", magic == 0xd00dfeed, hex(magic))
+        self.check("which carries the command line", b"console=ttyS0 mym.test=1\0" in blob)
+        start = (tree - len(initrd)) & ~0xfff
+        self.check("and says where the initrd is",
+                   struct.pack(">Q", start) in blob
+                   and struct.pack(">Q", start + len(initrd)) in blob)
+        status, rest = child.call(READ_MEMORY, struct.pack("<QI", start, len(initrd)))
+        self.check("where it is", (status, rest) == (OK, initrd), status)
+        status, _ = child.call(LOAD_INITRD, b"\0" * (2 << 20))
+        self.check("an initrd larger than RAM is refused", status == INVALID_IMAGE, status)
+        status, _ = child.call(SET_COMMAND_LINE, b"a\0b")
+        self.check("a command line with a NUL in it is refused", status == INVALID_ARGUMENT,
+                   status)
+        child.call(RUN, struct.pack("<Q", 1))
+        status, _ = child.call(LOAD_INITRD, initrd)
+        self.check("neither is taken once the machine has run", status == INVALID_STATE, status)
+
     # INT-PROTO-007, INT-PROTO-011.
     def malformed_frames(self, child):
         child.start()
@@ -269,6 +301,7 @@ def main():
         sys.exit(__doc__)
     tests = Tests(sys.argv[1])
     for test in (tests.handshake, tests.refuses_another_version, tests.runs_a_guest,
+                 tests.initrd_and_command_line,
                  tests.malformed_frames, tests.recovers_after_a_long_frame,
                  tests.stop_during_a_run, tests.closed_pipe_during_a_run,
                  tests.closed_pipe_inside_a_frame):

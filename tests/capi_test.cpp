@@ -245,6 +245,33 @@ TEST(CApi, LoadRejectsBadImagesAndLateLoads) {
     EXPECT_EQ(mym_machine_set_entry(m.machine, ram_base), MYM_ERROR_INVALID_STATE);
 }
 
+// INT-OP-004: the initrd and the command line, with the arguments a C caller
+// can get wrong.
+TEST(CApi, InitrdAndCommandLine) {
+    const CMachine m;
+    const unsigned char initrd[] = {1, 2, 3, 4, 5};
+    EXPECT_EQ(mym_machine_load_initrd(nullptr, initrd, sizeof(initrd)), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_load_initrd(m.machine, nullptr, 4), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_load_initrd(m.machine, initrd, sizeof(initrd)), MYM_OK);
+    EXPECT_EQ(mym_machine_load_initrd(m.machine, nullptr, 0), MYM_OK) << "empty removes it";
+    EXPECT_EQ(mym_machine_load_initrd(m.machine, initrd, size_t{1} << 21), MYM_ERROR_INVALID_IMAGE)
+        << "larger than RAM; refused before a byte is read";
+
+    EXPECT_EQ(mym_machine_set_command_line(nullptr, "quiet"), MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mym_machine_set_command_line(m.machine, "quiet"), MYM_OK);
+    EXPECT_EQ(mym_machine_set_command_line(m.machine, ""), MYM_OK);
+    EXPECT_EQ(mym_machine_set_command_line(m.machine, nullptr), MYM_OK) << "NULL removes it";
+    const std::string too_long(65537, 'x');
+    EXPECT_EQ(mym_machine_set_command_line(m.machine, too_long.c_str()),
+              MYM_ERROR_INVALID_ARGUMENT);
+
+    ASSERT_EQ(mym_machine_run(m.machine, 1, nullptr), MYM_OK);
+    EXPECT_EQ(mym_machine_load_initrd(m.machine, initrd, sizeof(initrd)), MYM_ERROR_INVALID_STATE);
+    EXPECT_EQ(mym_machine_set_command_line(m.machine, "late"), MYM_ERROR_INVALID_STATE);
+    ASSERT_EQ(mym_machine_reset(m.machine), MYM_OK);
+    EXPECT_EQ(mym_machine_set_command_line(m.machine, "again"), MYM_OK);
+}
+
 // INT-DEV-001, INT-DEV-002.
 TEST(CApi, UartReadAndWrite) {
     const CMachine m;

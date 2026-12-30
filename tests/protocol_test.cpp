@@ -296,11 +296,41 @@ TEST(Session, InspectsAndDebugs) {
     EXPECT_EQ(status(session, Type::set_trace, Payload().u32(0)), MYM_OK);
 }
 
+// INT-GEN-001, INT-OP-004: the initrd and the command line are the rest of
+// their payloads. A command line is text, so a NUL in it is malformed.
+TEST(Session, TakesAnInitrdAndACommandLine) {
+    Ready ready;
+    Session& session = ready.session;
+    EXPECT_EQ(status(session, Type::load_initrd, Payload().raw({1, 2, 3})), MYM_OK);
+    EXPECT_EQ(status(session, Type::load_initrd), MYM_OK) << "an empty one removes it";
+    EXPECT_EQ(status(session, Type::load_initrd, Payload().raw(Bytes(std::size_t{2} << 20))),
+              MYM_ERROR_INVALID_IMAGE);
+    EXPECT_EQ(status(session, Type::set_command_line, Payload().raw({'o', 'k'})), MYM_OK);
+    EXPECT_EQ(status(session, Type::set_command_line), MYM_OK);
+    EXPECT_EQ(status(session, Type::set_command_line, Payload().raw({'a', 0, 'b'})),
+              MYM_ERROR_INVALID_ARGUMENT);
+
+    // The command line reaches the device tree the hart is handed.
+    const std::string text = "console=ttyS0 mym.test=1";
+    ASSERT_EQ(
+        status(session, Type::set_command_line, Payload().raw(Bytes(text.begin(), text.end()))),
+        MYM_OK);
+    const Bytes a1 = send(session, Type::read_register, Payload().u32(0).u32(11));
+    ASSERT_EQ(status_of(a1), MYM_OK);
+    const std::uint64_t tree = protocol::load<std::uint64_t>(a1.data() + 4);
+    const Bytes blob = send(session, Type::read_memory, Payload().u64(tree).u32(4096));
+    ASSERT_EQ(status_of(blob), MYM_OK);
+    const std::string contents(blob.begin() + 4, blob.end());
+    EXPECT_NE(contents.find(text + '\0'), std::string::npos);
+}
+
 // INT-PROTO-007: an unknown type or a malformed payload is an error reply.
 TEST(Session, AnswersEveryMalformedRequestWithAnError) {
     Ready ready;
     Session& session = ready.session;
-    for (const std::uint16_t type : {std::uint16_t{0}, std::uint16_t{24}, std::uint16_t{0xffff}}) {
+    const auto beyond =
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(protocol::last_type) + 1);
+    for (const std::uint16_t type : {std::uint16_t{0}, beyond, std::uint16_t{0xffff}}) {
         EXPECT_EQ(status_of(session.handle(type, {})), MYM_ERROR_UNSUPPORTED) << type;
     }
     // The requests with a fixed layout refuse a payload one byte short of

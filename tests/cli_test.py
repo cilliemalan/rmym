@@ -193,6 +193,25 @@ def main():
                      check.run(["run", "--ram", "1", "--raw", f"{RAM_BASE + 0x100000:#x}={raw}"]),
                      FAILURE, b"", b"invalid image")
 
+        # INT-CLI-003, BEH-BOOT-006: the initrd is in the page below the device
+        # tree, whose address is in a1. This guest prints its first byte.
+        A1 = 11
+        shows_initrd = check.write("initrd.elf", elf(
+            [addi(T0, A1, -2048), addi(T0, T0, -2048), lbu(T1, T0, 0), lui(T2, 0x10000),
+             sb(T1, T2, 0)] + power_off(0)))
+        initrd = check.write("initrd.bin", b"R" + b"\x00" * 99)
+        check.expect("initrd and command line",
+                     check.run(["run", "--initrd", initrd, "--append", "console=ttyS0 quiet",
+                                shows_initrd]), 0, b"R")
+        check.expect("missing initrd",
+                     check.run(["run", "--initrd", str(check.directory / "none.bin"), hello]),
+                     FAILURE, b"", b"cannot read")
+        check.expect("initrd larger than RAM",
+                     check.run(["run", "--ram", "1", "--initrd", check.write(
+                         "big.bin", b"\x00" * (2 << 20)), hello]), FAILURE, b"", b"invalid image")
+        check.expect("command line without a value", check.run(["run", hello, "--append"]),
+                     FAILURE, b"", b"needs a value")
+
         # Failures of mym itself exit with 125 and say why on stderr.
         check.expect("no arguments", check.run([]), FAILURE, b"", b"Usage")
         check.expect("no image", check.run(["run"]), FAILURE, b"", b"image")

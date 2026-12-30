@@ -54,6 +54,8 @@ void print_usage(std::FILE* stream) {
         "  --tier <auto|interpreter|jit>  Which tier executes guest code (default auto)\n"
         "  --raw <address>=<file>         Also load a file of raw bytes at an address\n"
         "  --entry <address>              Start here instead of at the first ELF's entry\n"
+        "  --initrd <file>                The initial RAM disk, named in the device tree\n"
+        "  --append <text>                The command line, given in the device tree\n"
         "  --stdin-first                  Read all of standard input before starting, so\n"
         "                                 that a run with piped input is repeatable\n",
         stream);
@@ -69,6 +71,8 @@ struct Options {
     std::vector<std::string> elf_paths;
     std::vector<RawImage> raw_images;
     std::optional<std::uint64_t> entry;
+    std::optional<std::string> initrd_path;
+    std::optional<std::string> command_line;
     bool stdin_first = false;
 };
 
@@ -139,6 +143,10 @@ std::optional<Options> parse_run_options(int argc, char** argv) {
             if (!options.entry) {
                 return fail("--entry needs an address");
             }
+        } else if (argument == "--initrd") {
+            options.initrd_path = std::string(value);
+        } else if (argument == "--append") {
+            options.command_line = std::string(value);
         } else if (argument == "--raw") {
             const std::size_t separator = value.find('=');
             const auto address = separator == std::string_view::npos
@@ -264,6 +272,24 @@ int run_machine(mym_machine* machine, const Options& options) {
         const mym_status status = mym_machine_set_entry(machine, *options.entry);
         if (status != MYM_OK) {
             return fail("cannot set the entry point", status);
+        }
+    }
+    if (options.initrd_path) {
+        const auto bytes = read_file(*options.initrd_path);
+        if (!bytes) {
+            std::fprintf(stderr, "mym: cannot read %s\n", options.initrd_path->c_str());
+            return exit_failure;
+        }
+        const mym_status status = mym_machine_load_initrd(machine, bytes->data(), bytes->size());
+        if (status != MYM_OK) {
+            return fail(options.initrd_path->c_str(), status);
+        }
+    }
+    if (options.command_line) {
+        const mym_status status =
+            mym_machine_set_command_line(machine, options.command_line->c_str());
+        if (status != MYM_OK) {
+            return fail("cannot set the command line", status);
         }
     }
 

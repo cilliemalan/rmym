@@ -68,6 +68,8 @@ snapshots.
 | `mym_machine_load_elf` | Load an ELF image from caller memory. |
 | `mym_machine_load_raw` | Load raw bytes at a guest physical address. |
 | `mym_machine_set_entry` | Override the entry point. |
+| `mym_machine_load_initrd` | Supply the initrd, which the machine places and names in the device tree. |
+| `mym_machine_set_command_line` | Set the command line the device tree carries. |
 | `mym_machine_reset` | Return to the reset state and reload the images. |
 
 - **INT-OP-001** Images may be loaded only before the first slice. Loading
@@ -78,6 +80,12 @@ snapshots.
 - **INT-OP-003** Loading and setting the entry point are allowed again after a
   reset, until the next slice. The machine keeps its own copy of every image,
   to reload at reset.
+- **INT-OP-004** The initrd and the command line (BEH-BOOT-006) are given when
+  images may be loaded, and are kept across a reset as images are. The machine
+  holds one of each: giving another replaces the first, and an empty one
+  removes it. Either leaves the machine in its reset state, because the device
+  tree changes and may move. A command line is text of at most 65536 bytes
+  with no NUL in it.
 
 ### Running
 
@@ -276,6 +284,8 @@ zeroes for fixed fields, and no bytes.
 | 21 | Step | `mym_machine_step` | hart 32 | as Run |
 | 22 | Set trace | `mym_machine_set_trace` | enabled 32 | |
 | 23 | Trace read | `mym_machine_trace_read` | capacity 32 | bytes: whole trace records |
+| 24 | Load initrd | `mym_machine_load_initrd` | bytes | |
+| 25 | Set command line | `mym_machine_set_command_line` | bytes: the text, with no NUL | |
 
 `mym_version` is answered by the handshake. `mym_status_string` and
 `mym_machine_config_init` operate on no machine and have no request: a
@@ -294,8 +304,8 @@ A frontend must assume the machine process may be compromised by its guest
 - **INT-CLI-003** `mym run [options] <image>...` creates a machine, loads the
   images, connects the UART to standard input and output, runs slices until the
   guest powers off, and exits with the guest's exit code. Options set the
-  configuration fields, load raw images at stated addresses, and set the entry
-  point; `mym --help` lists them.
+  configuration fields, load raw images at stated addresses, set the entry
+  point, and give the initrd and the command line; `mym --help` lists them.
 - **INT-CLI-004** In `run` mode, end of input on standard input must not stop
   the machine. Any failure of mym itself (bad usage, an image that cannot be
   loaded, a fatal error, a guest left idle with no more input to come) exits

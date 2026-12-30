@@ -160,6 +160,14 @@ std::vector<u8> build_device_tree(const DeviceTreeConfig& config) {
 
     tree.begin_node("chosen");
     tree.property("stdout-path", "/soc/" + unit_name("serial", platform::uart_base));
+    if (!config.command_line.empty()) {
+        tree.property("bootargs", config.command_line);
+    }
+    if (config.initrd_start != config.initrd_end) {
+        tree.property_cells("linux,initrd-start",
+                            {high(config.initrd_start), low(config.initrd_start)});
+        tree.property_cells("linux,initrd-end", {high(config.initrd_end), low(config.initrd_end)});
+    }
     tree.end_node();
 
     tree.begin_node("cpus");

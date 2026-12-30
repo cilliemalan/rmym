@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/bits.hpp"
@@ -129,12 +131,28 @@ public:
     /// Overrides the entry point.
     void set_entry(u64 address);
 
+    /// Supplies the initrd, which the machine places below the device tree
+    /// and names in it (BEH-BOOT-006). It replaces any earlier one, and an
+    /// empty one means none. Like set_command_line, it leaves the machine in
+    /// its reset state: the device tree changes, and may move.
+    void load_initrd(std::span<const u8> bytes);
+
+    /// Sets the command line the device tree carries (BEH-BOOT-003). It
+    /// replaces any earlier one, and an empty one means none.
+    void set_command_line(std::string_view text);
+
     /// Returns the machine to its reset state with its images reloaded.
     void reset();
 
-    /// Where in guest memory the device tree is, which is also the end of the
-    /// memory images may occupy.
-    u64 device_tree_address() const noexcept { return device_tree_address_; }
+    /// Where in guest memory the device tree is.
+    u64 device_tree_address() const noexcept { return layout_.device_tree_address; }
+
+    /// Where in guest memory the initrd is, if there is one.
+    u64 initrd_address() const noexcept { return layout_.initrd_address; }
+
+    /// The end of the memory images may occupy: where what the machine places
+    /// itself, at the top of RAM, begins.
+    u64 images_end() const noexcept { return layout_.images_end; }
 
     // --- Running --------------------------------------------------------------
 
@@ -211,10 +229,22 @@ private:
         u64 zero_tail = 0;
     };
 
+    /// What the machine places at the top of RAM itself, and where
+    /// (BEH-BOOT-003, BEH-BOOT-006). It follows from the configuration, the
+    /// size of the initrd and the command line.
+    struct Layout {
+        std::vector<u8> device_tree;
+        u64 device_tree_address = 0;
+        u64 initrd_address = 0;
+        u64 images_end = 0;
+    };
+
     void require_fresh() const;
     void require_fits(u64 address, u64 size) const;
     void require_hart(u32 hart) const;
-    void place(const Image& image);
+    Layout plan(u64 initrd_size, std::string_view command_line) const;
+    void require_room(const Layout& layout) const;
+    void place(u64 address, std::span<const u8> bytes, u64 zero_tail = 0);
     u64 entry() const noexcept;
     RunResult advance(u64 end, bool stepping);
     StopReason run_hart(u64 end, bool stepping);
@@ -230,9 +260,10 @@ private:
     Hart hart_;
     Plic plic_;
 
-    std::vector<u8> device_tree_;
-    u64 device_tree_address_ = 0;
+    Layout layout_;
     std::vector<Image> images_;
+    std::vector<u8> initrd_;
+    std::string command_line_;
     std::optional<u64> elf_entry_;
     std::optional<u64> explicit_entry_;
 

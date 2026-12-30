@@ -1,12 +1,15 @@
 // The machine as a whole: configuration, reset, time, slices and stop reasons.
 
 #include "core/error.hpp"
+#include "device_tree.hpp"
 #include "guest_code.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -32,6 +35,31 @@ namespace {
     } catch (const mym::Error& error) {                                                            \
         EXPECT_EQ(error.code(), expected_code);                                                    \
     }
+
+/// The properties of the device tree a machine's hart was handed.
+std::map<std::string, std::string> device_tree_of(Machine& machine) {
+    const u64 address = machine.hart(0).x[a1];
+    u8 header[8];
+    machine.read_memory(address, header);
+    std::vector<u8> blob(mymtest::fdt::be32({header, header + 8}, 4));
+    machine.read_memory(address, blob);
+    return mymtest::fdt::parse(blob);
+}
+
+/// `size` bytes that are all different from zero and from their neighbours.
+std::vector<u8> pattern(std::size_t size, u8 seed) {
+    std::vector<u8> bytes(size);
+    for (std::size_t index = 0; index < size; ++index) {
+        bytes[index] = static_cast<u8>(1 + (index * 7 + seed) % 251);
+    }
+    return bytes;
+}
+
+bool ram_is_zero(Machine& machine, u64 first, u64 last) {
+    std::vector<u8> ram(last - first);
+    machine.read_memory(first, ram);
+    return std::all_of(ram.begin(), ram.end(), [](u8 byte) { return byte == 0; });
+}
 
 MachineConfig config_with_tick(mym::u32 instructions_per_tick) {
     MachineConfig config = small_config();
@@ -135,6 +163,108 @@ TEST(Machine, ResetState) {
     std::vector<u8> ram(machine.device_tree_address() - ram_base);
     machine.read_memory(ram_base, ram);
     EXPECT_TRUE(std::all_of(ram.begin(), ram.end(), [](u8 byte) { return byte == 0; }));
+}
+
+// BEH-BOOT-003, BEH-BOOT-006, INT-OP-004: the initrd goes in the pages directly
+// below the device tree, which says where it is and carries the command line.
+// Each replaces what was given before, and an empty one removes it.
+TEST(Machine, PlacesTheInitrdAndCarriesTheCommandLine) {
+    using mymtest::fdt::cells;
+    using mymtest::fdt::text;
+    constexpr u64 page = mym::platform::page_size;
+    Machine machine(small_config());
+    const u64 plain_tree = machine.device_tree_address();
+    EXPECT_EQ(machine.images_end(), plain_tree);
+    EXPECT_EQ(device_tree_of(machine).count("/chosen:bootargs"), 0u);
+
+    const std::vector<u8> initrd = pattern(5000, 3);
+    machine.load_initrd(initrd);
+    const u64 tree = machine.device_tree_address();
+    const u64 at = machine.initrd_address();
+    EXPECT_EQ(at % page, 0u);
+    EXPECT_EQ(at, (tree - initrd.size()) & ~(page - 1));
+    EXPECT_EQ(machine.images_end(), at);
+    EXPECT_EQ(machine.hart(0).x[a1], tree) << "the hart is handed the tree where it is now";
+    std::vector<u8> placed(initrd.size());
+    machine.read_memory(at, placed);
+    EXPECT_EQ(placed, initrd);
+    auto properties = device_tree_of(machine);
+    EXPECT_EQ(properties.at("/chosen:linux,initrd-start"), cells({0, static_cast<mym::u32>(at)}));
+    EXPECT_EQ(properties.at("/chosen:linux,initrd-end"),
+              cells({0, static_cast<mym::u32>(at + initrd.size())}));
+    EXPECT_TRUE(ram_is_zero(machine, ram_base, at)) << "nothing else was placed";
+
+    machine.set_command_line("console=ttyS0 root=/dev/ram0");
+    properties = device_tree_of(machine);
+    EXPECT_EQ(properties.at("/chosen:bootargs"), text("console=ttyS0 root=/dev/ram0"));
+    EXPECT_EQ(properties.count("/chosen:linux,initrd-start"), 1u) << "the initrd is kept";
+
+    // Both survive a reset, as images do.
+    machine.run(1);
+    machine.reset();
+    machine.read_memory(machine.initrd_address(), placed);
+    EXPECT_EQ(placed, initrd);
+    EXPECT_EQ(device_tree_of(machine).at("/chosen:bootargs"), text("console=ttyS0 root=/dev/ram0"));
+
+    // A second initrd replaces the first, and leaves none of it behind.
+    const std::vector<u8> smaller = pattern(100, 9);
+    machine.load_initrd(smaller);
+    placed.resize(smaller.size());
+    machine.read_memory(machine.initrd_address(), placed);
+    EXPECT_EQ(placed, smaller);
+    EXPECT_TRUE(ram_is_zero(machine, ram_base, machine.initrd_address()));
+
+    machine.set_command_line("quiet");
+    EXPECT_EQ(device_tree_of(machine).at("/chosen:bootargs"), text("quiet"));
+
+    machine.load_initrd({});
+    machine.set_command_line({});
+    properties = device_tree_of(machine);
+    EXPECT_EQ(properties.count("/chosen:bootargs"), 0u);
+    EXPECT_EQ(properties.count("/chosen:linux,initrd-start"), 0u);
+    EXPECT_EQ(properties.count("/chosen:linux,initrd-end"), 0u);
+    EXPECT_EQ(machine.device_tree_address(), plain_tree);
+    EXPECT_TRUE(ram_is_zero(machine, ram_base, plain_tree));
+}
+
+// BEH-BOOT-006, INT-OP-001, INT-OP-002, INT-OP-004: an initrd or a command
+// line that cannot be honoured is refused and changes nothing.
+TEST(Machine, RefusesAnInitrdOrCommandLineItCannotPlace) {
+    Machine machine(small_config());
+    const u64 tree = machine.device_tree_address();
+    const std::vector<u8> bytes = pattern(64, 1);
+
+    // More than RAM holds.
+    EXPECT_MYM_ERROR(machine.load_initrd(std::vector<u8>(mym::platform::mib)),
+                     ErrorCode::invalid_image);
+    // It would land on an image already loaded.
+    machine.load_raw(tree - 0x2000, bytes);
+    EXPECT_MYM_ERROR(machine.load_initrd(std::vector<u8>(0x2000)), ErrorCode::invalid_image);
+    machine.load_initrd(std::vector<u8>(0x1000, u8{7}));
+    EXPECT_EQ(machine.initrd_address(), tree - 0x1000);
+    // And an image may not land on the initrd.
+    EXPECT_MYM_ERROR(machine.load_raw(tree - 0x1004, bytes), ErrorCode::invalid_image);
+    // A command line that grows the tree downwards onto the initrd's page
+    // moves the initrd down too, onto the image.
+    EXPECT_MYM_ERROR(machine.set_command_line(std::string(0x1000, 'x')), ErrorCode::invalid_image);
+
+    EXPECT_MYM_ERROR(machine.set_command_line(std::string_view("a\0b", 3)),
+                     ErrorCode::invalid_argument);
+    EXPECT_MYM_ERROR(machine.set_command_line(std::string(65537, 'x')),
+                     ErrorCode::invalid_argument);
+    EXPECT_NO_THROW(machine.set_command_line("ok"));
+
+    // Nothing that was refused changed anything.
+    EXPECT_EQ(machine.device_tree_address(), tree);
+    EXPECT_EQ(machine.initrd_address(), tree - 0x1000);
+    EXPECT_EQ(device_tree_of(machine).at("/chosen:bootargs"), mymtest::fdt::text("ok"));
+
+    machine.run(1);
+    EXPECT_MYM_ERROR(machine.load_initrd(bytes), ErrorCode::invalid_state);
+    EXPECT_MYM_ERROR(machine.set_command_line("late"), ErrorCode::invalid_state);
+    machine.reset();
+    EXPECT_NO_THROW(machine.load_initrd(bytes));
+    EXPECT_NO_THROW(machine.set_command_line("again"));
 }
 
 // BEH-MEM-003, IMP-MEM-004: the default size, none of it committed until used.

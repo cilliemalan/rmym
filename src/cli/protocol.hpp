@@ -51,7 +51,12 @@ enum class Type : std::uint16_t {
     step = 21,
     set_trace = 22,
     trace_read = 23,
+    load_initrd = 24,
+    set_command_line = 25,
 };
+
+/// The last message type there is.
+inline constexpr Type last_type = Type::set_command_line;
 
 struct Header {
     std::uint32_t length = 0;
