@@ -12,7 +12,7 @@ tests in [`verification.md`](verification.md).
 | `mymcore` | `src/core` | The emulator: harts, memory, devices, both tiers. Private static library. |
 | `libmym` | `src/capi`, `include/mym/mym.h` | The C API over `mymcore`. Shared library. |
 | `mym` | `src/cli` | Machine process and standalone runner. Uses `mym.h` only. |
-| `mymtest` | `tests` | Unit tests. Links `mymcore` and compiles the C API sources in. |
+| `mymtest` | `tests` | Unit tests. Links `mymcore` and compiles the C API and control-protocol sources in. |
 | GDB stub | to be added | Separate executable; a frontend that speaks the GDB remote protocol. |
 
 - **IMP-GEN-001** The linking rules in `CLAUDE.md` hold: `mym` never links
@@ -60,6 +60,12 @@ between them at any instruction boundary.
   request) moves the stop point to the present, and the machine re-evaluates
   interrupts, timer deadlines and stop reasons between such bursts.
 
+- **IMP-INT-005** Arithmetic that hosts lack or disagree on is done in integer
+  arithmetic, so that it is exact and the same on every host: conversion from
+  floating point to integers, comparisons, minimum and maximum,
+  classification, half-precision conversions, rounding to an integer in place,
+  and the scalar cryptography functions.
+
 As built, the interpreter decodes each instruction as it executes it and keeps
 no decoded cache. Compressed instructions are expanded to their 32-bit
 equivalents through a table. A hart's clock counts retired instructions, traps
@@ -91,6 +97,32 @@ maximum, classification, and canonical NaNs.
   committed only as the guest touches it.
 - **IMP-MEM-005** Device registers are accessed only through the slow path. A
   device model must tolerate concurrent access from several harts.
+- **IMP-MEM-006** A page enters a TLB only if the whole of it may be accessed
+  that way: it lies in RAM, the page tables allow it with the accessed and
+  dirty bits already set, and one PMP entry, or none, covers all of it with
+  that permission. A page that a PMP boundary divides always takes the slow
+  path.
+- **IMP-MEM-007** A hart has a TLB for each way an access can be made: from
+  U-mode, from S-mode without and with `mstatus.SUM`, and from M-mode. A change
+  of privilege mode, of the mode data accesses use (`mstatus.MPRV`), or of SUM
+  selects another TLB and flushes nothing. Writing `satp`, a PMP register or
+  `mstatus.MXR`, and `sfence.vma`, flush them all.
+
+As built, translation and protection are in `src/core/mmu.cpp`: the Sv39 walk,
+the PMP check, and the slow paths that fill the TLBs. A virtual address becomes
+a physical one there, and a physical address becomes a host address only in
+`Bus`, which checks it against the memory map. The PLIC drives two lines into
+each hart, which the hart reads when the machine next evaluates interrupts.
+
+## Trace
+
+- **IMP-TRACE-001** The trace costs nothing while it is off. While it is on the
+  machine runs the hart one instruction at a time, and builds each record by
+  comparing the hart's registers and traced CSRs before and after, and from a
+  log of stores that the hart keeps only while tracing, with its store fast
+  path switched off.
+- **IMP-TRACE-002** Tracing uses the same path through the machine's loop as
+  breakpoints do, so that it cannot change what the guest sees (INT-DBG-005).
 
 ## JIT
 
@@ -198,6 +230,12 @@ maximum, classification, and canonical NaNs.
   host-specific code.
 - **IMP-PROC-004** The machine process must not depend on the frontend's working
   directory, environment or locale.
+- **IMP-PROC-005** The machine process reads standard input on a thread of its
+  own and carries out requests on the main thread, in order. The reading
+  thread applies a stop request the moment it arrives, so that it can end a
+  slice in progress, and notices the end of input at once. The control
+  protocol's codec and request handling are in `src/cli` and depend only on
+  `mym.h` (INT-GEN-002).
 
 ## Snapshots
 
@@ -213,7 +251,7 @@ maximum, classification, and canonical NaNs.
 Each milestone ends with its verification pillars passing on all supported
 hosts.
 
-Status: milestone 1 is implemented. Milestones 2 to 4 are not started.
+Status: milestones 1 and 2 are implemented. Milestones 3 and 4 are not started.
 
 1. **Interpreter, M-mode.** One hart. RV64GC, the bit-manipulation extensions
    and Zicfilp. RAM, CLINT, UART, power and reset. ELF loading, the C API for

@@ -74,6 +74,30 @@ Zkr needs a design for its entropy source that does not break
 - **BEH-ARCH-007** Guest traps, including illegal instructions and faults taken
   inside trap handlers, must be delivered to the guest as specified. They never
   stop the machine by themselves.
+- **BEH-ARCH-008** There are 16 PMP entries with a granularity of four bytes,
+  supporting the top-of-range, four-byte and power-of-two address modes and
+  the lock bit. The registers of the other 48 entries exist and read as zero.
+  A configuration written with write permission and without read permission
+  has its write permission cleared.
+- **BEH-ARCH-009** `satp` accepts the Bare and Sv39 modes. A write that asks
+  for any other mode must leave the register unchanged.
+- **BEH-ARCH-010** Every exception the machine can raise, other than an
+  environment call from M-mode, can be delegated to S-mode, and so can the
+  three supervisor interrupts. Nothing else can.
+- **BEH-ARCH-011** WFI is an illegal instruction in U-mode, and in S-mode while
+  `mstatus.TW` is set. Otherwise it waits until an interrupt is pending and
+  enabled in `mie`, whether or not that interrupt can be taken.
+- **BEH-ARCH-012** The cache-block instructions work on blocks of 64 bytes.
+  The machine has no cache: `cbo.zero` zeroes its block, and the management
+  instructions only check that they are permitted and that the block is
+  readable RAM, reporting a failure as a store fault.
+- **BEH-ARCH-013** A load or store that crosses a page boundary and faults in
+  the second page must store nothing in the first, and must report the address
+  of the first byte of the second page. A page-table entry that lies outside
+  RAM, or that PMP denies to S-mode, raises an access fault for the kind of
+  access being made.
+- **BEH-ARCH-014** Atomic instructions, instruction fetches and page tables
+  need RAM: on a device's memory they raise an access fault.
 
 ## Floating point
 
@@ -163,6 +187,7 @@ Guest floating point executes on the host FPU
   | Reset | The guest requested a reset. |
   | Stop requested | The frontend asked the slice to end early. |
   | Fatal error | The machine cannot continue. This is a mym defect, never a guest error. |
+  | Trace full | The instruction trace is on and has reached its limit of unread records. |
 
   A slice that ends idle has still advanced guest time by its full length
   (BEH-TIME-005). The stop reason tells the frontend that further slices are
@@ -178,7 +203,9 @@ Guest floating point executes on the host FPU
 
 - **BEH-BOOT-001** The frontend supplies one or more **images** before the
   first slice: ELF files, or raw bytes at a stated address. The entry point is
-  the entry of the first ELF image unless the frontend states one.
+  the entry of the first ELF image unless the frontend states one. A
+  position-independent ELF executable is loaded at the addresses it states and
+  is not relocated; firmware built that way relocates itself.
 - **BEH-BOOT-002** At reset every hart must be in M-mode with its program
   counter at the entry point, `a0` holding its hart id, and `a1` holding the
   address of a flattened device tree. Other registers and CSRs hold their
@@ -236,7 +263,11 @@ of each: bytes, events and files.
 ### PLIC
 
 - **BEH-DEV-020** The device must implement the RISC-V PLIC specification with
-  an M-mode and an S-mode context per hart.
+  an M-mode and an S-mode context per hart: context 2*h* is hart *h*'s M-mode
+  and 2*h* + 1 its S-mode.
+- **BEH-DEV-021** The PLIC has 31 interrupt sources and eight priority levels.
+  Every source is level-triggered: it is pending while its device holds the
+  line high and its interrupt is not claimed and awaiting completion.
 
 ### UART
 
@@ -245,6 +276,11 @@ of each: bytes, events and files.
 - **BEH-DEV-031** Bytes the guest transmits must be delivered to the frontend
   in order and without loss. Bytes the frontend supplies become receivable at
   the next slice boundary. Baud-rate settings are accepted and have no effect.
+
+- **BEH-DEV-032** The UART must raise its interrupt for received data and for
+  an empty transmitter, each when enabled. The transmitter is always empty, so
+  that interrupt is raised when it is enabled and after each byte sent, and is
+  acknowledged by reading the interrupt identification register.
 
 ### Framebuffer
 

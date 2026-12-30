@@ -1,4 +1,4 @@
-// The instruction trace (INT-DBG-004, INT-DBG-005).
+// The instruction trace (INT-DBG-004, INT-DBG-005, IMP-TRACE-001).
 
 #include "core/error.hpp"
 #include "guest_code.hpp"
@@ -179,7 +179,7 @@ TEST(Trace, RecordsInterruptsAsTraps) {
               mym::cause::interrupt_flag | mym::interrupt::machine_software);
 }
 
-// INT-DBG-005: the trace changes nothing the guest can see. A program with a
+// INT-DBG-005, IMP-TRACE-002: the trace changes nothing the guest can see. A program with a
 // timer interrupt, a wait and memory traffic ends in the same state, at the
 // same guest time, traced or not, and the trace accounts for every
 // instruction retired.
@@ -238,6 +238,7 @@ TEST(Trace, DoesNotChangeBehaviour) {
     EXPECT_GT(traced_records, 100u);
 }
 
+// INT-DBG-009.
 TEST(Trace, IsReadInWholeRecords) {
     TestMachine m({nop(), li(a0, 1), nop()});
     m.machine.set_trace(true);
@@ -256,7 +257,7 @@ TEST(Trace, IsReadInWholeRecords) {
     EXPECT_EQ(m.machine.trace_read(buffer, sizeof(buffer)), 0u) << "the trace is off";
 }
 
-// A slice ends rather than let the trace grow without limit.
+// INT-DBG-009: a slice ends rather than let the trace grow without limit.
 TEST(Trace, EndsTheSliceWhenFull) {
     TestMachine m({spin()});
     m.machine.set_trace(true);

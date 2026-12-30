@@ -46,6 +46,7 @@ Benchmarks are a sixth activity, tracked but not a gate.
 | INT-PROTO, INT-CLI | 1, 5 | Protocol tests drive a real `mym serve` child. |
 | IMP-GEN, IMP-PROC | review | Build rules and CI enforce the linking rules. |
 | IMP-SEAM, IMP-INT, IMP-MEM | 1, 3, 4 | |
+| IMP-TRACE | 1, 3 | The differential tests consume the trace. |
 | IMP-JIT, IMP-INV | 4, 5 | |
 | IMP-THR | 1, 5 | Run under a thread sanitizer build. |
 | IMP-SNAP | 1 | |
@@ -66,12 +67,16 @@ Benchmarks are a sixth activity, tracked but not a gate.
 - **VER-UNIT-005** The command line is tested against a real `mym` executable
   by `tests/cli_test.py`, with guest programs assembled from instruction words
   in the script.
+- **VER-UNIT-006** The whole of `mymtest` runs in about a second in a debug
+  build, so that it can be run after every change.
 
 ## Pillar 2: upstream ISA suites
 
 - **VER-SUITE-001** riscv-tests `isa/` is run unmodified for every implemented
-  extension it covers, in its `p` and `v` environments. The `v` environment
-  needs Sv39 and starts with milestone 2.
+  extension it covers, in its `p` environment and, for the suites that run in
+  user mode, also in its `v` environment, which puts each test under Sv39
+  paging with a small supervisor. Of the half-precision suite only the test
+  that stays within Zfhmin is run.
 - **VER-SUITE-002** riscv-arch-test is run unmodified for the unprivileged and
   privileged tests of every implemented extension, including the Zicfilp set.
   Expected results come from the suite's own reference flow configured to match
@@ -100,9 +105,13 @@ Benchmarks are a sixth activity, tracked but not a gate.
   on a one-hart mym machine, and compares the two traces record by record:
   program counter, instruction, privilege mode, and every integer register, CSR
   and memory change. The first difference fails the test and is reported with
-  its retired-instruction count. Until mym has its trace stream (milestone 2),
-  `mymharness` single-steps mym alongside Spike's commit log instead, and
-  checks in addition that mym changed no register Spike did not log.
+  its retired-instruction count. `mymharness` steps mym with its trace on
+  alongside Spike's commit log. For each retired instruction it compares the
+  trace record's program counter, instruction bits and privilege mode with
+  Spike's, checks that the record reports no change Spike did not log, and
+  compares every register, CSR and memory value Spike logged with the
+  machine's. Spike logs nothing for a trap, so a trap's effects are compared
+  when the handler reads them.
 - **VER-DIFF-003** Floating-point register values and `fflags` are compared only
   for instructions covered by BEH-FP-001 to BEH-FP-003. For the rest, mym takes
   on Spike's value so that the two machines stay in step.
@@ -139,19 +148,22 @@ Benchmarks are a sixth activity, tracked but not a gate.
 - **VER-SYS-001** The test kernel is a small guest in this repository that
   exercises S and U modes, Sv39, PMP, trap delegation, timer and external
   interrupts, and the UART, and reports pass or fail through the power and reset
-  device. It runs on every change under every tier policy.
+  device. It runs on every change under every tier policy. It is
+  `tests/guest/kernel`, built and run with the other guest programs.
 - **VER-SYS-002** The Linux boot test builds stock OpenSBI and a stock Linux
   kernel, pinned to release tags, with no source patches, boots to a shell from
   an initramfs, runs a fixed script, and powers off with exit code 0
   (BEH-BOOT-005). It also confirms that the framebuffer and input drivers bind
-  once those devices exist.
+  once those devices exist. The pins, the build and the test are in
+  `tests/guest/linux`.
 - **VER-SYS-003** The multi-hart stress test runs guest programs built from
   compiler-generated atomics, mutexes and lock-free counters across several
   harts and checks their invariants (BEH-ATOM-001 to 004). It runs many times
   per change, since a single pass proves little.
 - **VER-SYS-004** Machine-process tests start `mym serve`, drive it through the
   control protocol, and include malformed frames, a closed pipe, and a stop
-  request during a run.
+  request during a run. They are `tests/serve_test.py`. The same request
+  handling is also driven directly, and with random requests, by `mymtest`.
 
 ## Determinism
 

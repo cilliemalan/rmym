@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests the machine process: starts a real `mym serve` child and drives it
-through the control protocol (VER-SYS-004, INT-CLI-002, INT-PROTO-001 to
-INT-PROTO-007, INT-PROTO-009). Guest programs are assembled here from
+through the control protocol (VER-SYS-004, INT-CLI-002, INT-GEN-002,
+INT-PROTO-001, INT-PROTO-002, INT-PROTO-003, INT-PROTO-010). Guest programs are assembled here from
 instruction words, so no RISC-V toolchain is needed.
 
     serve_test.py <path to mym>
@@ -166,7 +166,7 @@ class Tests:
                    (status, rest))
         self.check("and the process exits", child.process.wait(timeout=TIMEOUT) == 0)
 
-    # INT-GEN-001, INT-PROTO-009: a whole run through the protocol.
+    # INT-GEN-001, INT-PROTO-009, INT-PROTO-012: a whole run through the protocol.
     def runs_a_guest(self, child):
         child.start()
         status, _ = child.call(CREATE, struct.pack("<IIQII", 1, 100, 1, 0, 0))
@@ -189,7 +189,7 @@ class Tests:
         self.check("the process exits once its machine is destroyed",
                    child.process.wait(timeout=TIMEOUT) == 0)
 
-    # INT-PROTO-007.
+    # INT-PROTO-007, INT-PROTO-011.
     def malformed_frames(self, child):
         child.start()
         status, _ = child.call(RUN, b"\x01")
@@ -251,7 +251,7 @@ class Tests:
         self.check("the next run is not stopped",
                    (status, struct.unpack_from("<I", rest)[0]) == (OK, STOP_BUDGET), (status, rest))
 
-    # INT-PROTO-001.
+    # INT-PROTO-001, INT-PROTO-012.
     def closed_pipe_during_a_run(self, child):
         child.start()
         child.call(LOAD_RAW, struct.pack("<Q", RAM_BASE) + words(SPIN))

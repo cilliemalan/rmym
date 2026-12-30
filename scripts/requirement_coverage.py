@@ -15,7 +15,10 @@ Pillars are told apart by where a test lives:
     1  tests/*.cpp, tests/*.c          unit tests in mymtest
     2  tests/guest/                    upstream ISA suites
     3  tests/guest/, tests/tools/      differential tests
-    5  tests/cli_test.py               system tests
+    5  tests/cli_test.py,              system tests: the command line, the
+       tests/serve_test.py,            machine process, the test kernel and
+       tests/guest/kernel/,            the Linux boot
+       tests/guest/linux/
 Pillar 4 (tier equivalence and fuzzing) has no tests until there is a JIT.
 """
 
@@ -39,7 +42,8 @@ def defined_requirements():
 
 def pillars_of(path):
     relative = path.relative_to(ROOT).as_posix()
-    if relative == "tests/cli_test.py":
+    if relative in ("tests/cli_test.py", "tests/serve_test.py") or \
+            relative.startswith(("tests/guest/kernel/", "tests/guest/linux/")):
         return {5}
     if relative.startswith("tests/guest/") or relative.startswith("tests/tools/"):
         return {2, 3}

@@ -2,8 +2,9 @@
 
 **My Machine**: a RISC-V machine emulator in C++.
 
-mym emulates one fixed machine: a 64-bit RISC-V hart with RAM, a timer, a UART
-and a power device, at the addresses of the QEMU `virt` machine. It is meant to
+mym emulates one fixed machine: a 64-bit RISC-V hart with RAM, a timer, an
+interrupt controller, a UART and a power device, at the addresses of the QEMU
+`virt` machine. It boots stock OpenSBI and Linux. It is meant to
 run inside another program, such as a game, which drives it through a C API or
 by running `mym` as a child process. What it must do, and how that is checked,
 is specified in [`docs/spec`](docs/spec); the words it uses are in
@@ -12,18 +13,24 @@ is specified in [`docs/spec`](docs/spec); the words it uses are in
 
 ## Status
 
-Milestone 1 of four is implemented (see
+Milestones 1 and 2 of four are implemented (see
 [`docs/spec/implementation.md`](docs/spec/implementation.md#milestones)):
 
-- An interpreter for RV64GC with Zba, Zbb, Zbc, Zbs and Zicfilp, in M-mode.
-- RAM, CLINT, a 16550 UART, and a power and reset device.
+- An interpreter for RV64GC in M, S and U modes, with Sv39 paging, PMP and
+  Sstc, and the bit-manipulation, scalar cryptography, Zfa, Zfhmin, Zcb,
+  Zicond, Zicfilp, cache-block and may-be-operation extensions
+  ([`docs/spec/behaviour.md`](docs/spec/behaviour.md#instruction-set) has the
+  list).
+- RAM, CLINT, PLIC, a 16550 UART, and a power and reset device.
 - ELF and raw image loading, and a generated device tree.
-- The C API for lifecycle, running, the UART and inspection, and `mym run`.
+- The C API for lifecycle, running, the UART, inspection, breakpoints and the
+  instruction trace; `mym run`; and `mym serve`, which hosts a machine for
+  another program over a control protocol.
 
-Still to come: S and U modes with paging, PMP and the PLIC, the remaining
-extensions, the control protocol (`mym serve`), the JIT, several harts,
-snapshots, and the framebuffer, input and block devices. mym cannot boot Linux
-yet.
+Stock OpenSBI and a stock Linux kernel boot to a shell in under a second.
+
+Still to come: the JIT, several harts, snapshots, and the framebuffer, input
+and block devices.
 
 ## Building
 
@@ -65,6 +72,15 @@ device tree in `a1`, and powers off by writing `0x5555` to `0x0010_0000`.
 [`docs/spec/behaviour.md`](docs/spec/behaviour.md) has the memory map and the
 rest.
 
+mym has no firmware of its own. To run Linux, give it OpenSBI and a kernel:
+
+```sh
+./build/release/bin/mym run fw_jump.elf --raw 0x80200000=Image
+```
+
+[`tests/guest/linux`](tests/guest/linux/README.md) builds both, with a busybox
+shell, from pinned releases.
+
 ## Using it from another program
 
 ```cmake
@@ -91,19 +107,27 @@ mym_machine_destroy(machine);
 [`include/mym/mym.h`](include/mym/mym.h) documents every function. The C ABI is
 not stable before version 1.0.
 
+A program that would rather keep the machine in another process starts
+`mym serve` and sends it the same operations as frames on its standard input.
+[`docs/spec/interface.md`](docs/spec/interface.md#control-protocol) specifies
+the protocol, and [`tests/serve_test.py`](tests/serve_test.py) is a small
+client.
+
 ## Testing
 
 | What | How |
 |---|---|
 | Unit tests | `./build/debug/bin/mymtest` |
 | Command line | `python3 tests/cli_test.py build/debug/bin/mym` |
-| Upstream ISA suite and differential tests against Spike | see below |
+| Machine process | `python3 tests/serve_test.py build/debug/bin/mym` |
+| Upstream ISA suite, differential tests against Spike, test kernel | see below |
 | riscv-arch-test | see [`tests/guest/act`](tests/guest/act/README.md) |
+| Linux boot | see [`tests/guest/linux`](tests/guest/linux/README.md) |
 | Requirements no test cites | `python3 scripts/requirement_coverage.py` |
 
-The guest tests build the upstream riscv-tests suite and mym's own guest
-programs, run each on mym, and compare every retired instruction with a log
-written by Spike. They need Clang and LLD 22 or later for RISC-V, and a Spike
+The guest tests build the upstream riscv-tests suite, mym's own guest
+programs and its test kernel, run each on mym, and compare every retired
+instruction with a log written by Spike. They need Clang and LLD 22 or later for RISC-V, and a Spike
 built from the commit in `tests/guest/spike.pin`:
 
 ```sh
@@ -124,4 +148,4 @@ riscv-arch-test in [`tests/guest/act/exclusions.txt`](tests/guest/act/exclusions
 | Command-line program, uses the shared library | `src/cli` | `mym` |
 | Unit tests (googletest) | `tests` | `mymtest` |
 | Guest test runner | `tests/tools` | `mymharness` |
-| Guest test programs, scripts and exclusion lists | `tests/guest` | |
+| Guest test programs, the test kernel, scripts and exclusion lists | `tests/guest` | |

@@ -20,6 +20,13 @@ using protocol::Writer;
 
 using Bytes = std::vector<std::uint8_t>;
 
+/// Whether a 32-bit value from the wire can be held by one of mym.h's
+/// enumerations, which are all kept 32 bits wide by a 0x7fffffff member.
+/// Converting anything larger would be undefined; the library judges the rest.
+constexpr bool fits_enum(std::uint32_t value) noexcept {
+    return value <= 0x7fff'ffffu;
+}
+
 Bytes status_only(mym_status status) {
     Bytes reply;
     Writer(reply).u32(static_cast<std::uint32_t>(status));
@@ -81,11 +88,12 @@ mym_status Session::create(std::span<const std::uint8_t> payload) {
     config.hart_count = reader.u32();
     config.instructions_per_tick = reader.u32();
     config.ram_mib = reader.u64();
-    config.tier_policy = static_cast<mym_tier_policy>(reader.u32());
+    const std::uint32_t tier_policy = reader.u32();
     config.jit_threads = reader.u32();
-    if (!reader.complete()) {
+    if (!reader.complete() || !fits_enum(tier_policy)) {
         return MYM_ERROR_INVALID_ARGUMENT;
     }
+    config.tier_policy = static_cast<mym_tier_policy>(tier_policy);
     if (created_) {
         return MYM_ERROR_INVALID_STATE; // INT-PROTO-009
     }
@@ -264,7 +272,7 @@ Bytes Session::handle(std::uint16_t type, std::span<const std::uint8_t> payload)
         const std::uint32_t hart = reader.u32();
         const std::uint32_t access = reader.u32();
         const std::uint64_t address = reader.u64();
-        if (!reader.complete()) {
+        if (!reader.complete() || !fits_enum(access)) {
             return malformed();
         }
         std::uint64_t physical = 0;

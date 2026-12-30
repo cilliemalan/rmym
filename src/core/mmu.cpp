@@ -215,7 +215,7 @@ bool Hart::peek_instruction(u32& instruction) const noexcept {
     u32 bits = 0;
     for (unsigned half = 0; half < 2; ++half) {
         Mapping mapping;
-        const u64 address = pc + 2 * half;
+        const u64 address = pc + u64{2} * half;
         if (translate_checked(address, 2, Access::execute, privilege, mapping) != 0) {
             return false;
         }

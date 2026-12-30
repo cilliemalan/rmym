@@ -1,5 +1,6 @@
 // The control protocol: its codec, and the session that turns requests into
-// C API calls (INT-GEN-001, INT-PROTO-003 to INT-PROTO-009, VER-UNIT-002).
+// C API calls (INT-GEN-001, INT-GEN-002, INT-PROTO-003, INT-PROTO-005, INT-PROTO-010,
+// INT-PROTO-011, VER-UNIT-002).
 // tests/serve_test.py drives the same code through a real `mym serve`.
 
 #include "guest_code.hpp"
@@ -150,7 +151,7 @@ TEST(Session, RefusesAnotherProtocol) {
     }
 }
 
-// INT-PROTO-009, INT-CFG-002.
+// INT-PROTO-009, INT-PROTO-012, INT-CFG-002.
 TEST(Session, CreatesOneMachine) {
     Session session;
     ASSERT_EQ(status(session, Type::hello, hello()), MYM_OK);
@@ -162,6 +163,9 @@ TEST(Session, CreatesOneMachine) {
     EXPECT_EQ(status(session, Type::create,
                      Payload().u32(1).u32(100).u64(1).u32(MYM_TIER_JIT_FORCED).u32(0)),
               MYM_ERROR_UNSUPPORTED);
+    EXPECT_EQ(status(session, Type::create, Payload().u32(1).u32(100).u64(1).u32(~0u).u32(0)),
+              MYM_ERROR_INVALID_ARGUMENT)
+        << "a tier policy no enumeration can hold";
     EXPECT_EQ(status(session, Type::create, small_machine()), MYM_OK);
     EXPECT_EQ(status(session, Type::create, small_machine()), MYM_ERROR_INVALID_STATE);
 
@@ -173,7 +177,8 @@ TEST(Session, CreatesOneMachine) {
     EXPECT_EQ(status(session, Type::create, small_machine()), MYM_ERROR_INVALID_STATE);
 }
 
-// INT-GEN-001: each request is its C API function.
+// INT-GEN-001, INT-PROTO-010: each request is its C API function, laid out as
+// the interface specification tabulates it.
 TEST(Session, RunsAGuestAndCarriesItsUart) {
     Ready ready;
     Session& session = ready.session;
@@ -271,8 +276,11 @@ TEST(Session, InspectsAndDebugs) {
     EXPECT_EQ(value_of(send(session, Type::translate,
                             Payload().u32(0).u32(MYM_ACCESS_READ).u64(ram_base + 5))),
               ram_base + 5);
-    EXPECT_EQ(status(session, Type::translate, Payload().u32(0).u32(3).u64(ram_base)),
-              MYM_ERROR_INVALID_ARGUMENT);
+    for (const std::uint32_t access : {3u, 0x101u, 0x8000'0001u, 0xffff'ffffu}) {
+        EXPECT_EQ(status(session, Type::translate, Payload().u32(0).u32(access).u64(ram_base)),
+                  MYM_ERROR_INVALID_ARGUMENT)
+            << access;
+    }
 
     // The trace, and a step.
     ASSERT_EQ(status(session, Type::set_trace, Payload().u32(1)), MYM_OK);

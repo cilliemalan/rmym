@@ -93,7 +93,8 @@ TEST(Crypto, AesDecryptionInvertsEncryption) {
         << "the equivalent inverse cipher's round";
 }
 
-// Zknh: one block of SHA-256 over "abc" (FIPS 180-4, appendix B.1).
+// Zknh: one block of SHA-256 over "abc" (FIPS 180-4, appendix B.1). IMP-INT-005:
+// these functions are integer arithmetic, the same on every host.
 TEST(Crypto, Sha256InstructionsHashAbc) {
     constexpr u32 constants[64] = {
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -253,7 +254,7 @@ TEST(Extensions, HintsAndCompressedMopsDoNothing) {
     EXPECT_EQ(std::to_array(m.hart.x), before);
 }
 
-// Zicboz and Zicbom, and their enables in menvcfg and senvcfg.
+// BEH-ARCH-012: Zicboz and Zicbom, and their enables in menvcfg and senvcfg.
 TEST(Extensions, CacheBlockOperations) {
     TestMachine m({cbo(4, a0), cbo(0, a0), cbo(1, a0), cbo(2, a0), cbo(4, a1), cbo(1, a1)});
     m.hart.mtvec = handler;
@@ -359,7 +360,8 @@ TEST(Zfa, MinimumMaximumAndComparisonsWithNans) {
     EXPECT_EQ(flags, fp::flag::invalid) << "a signalling NaN is";
 }
 
-// fround and froundnx against the C library, under every rounding mode.
+// fround and froundnx against the C library, under every rounding mode
+// (IMP-INT-005).
 TEST(Zfa, RoundsToIntegers) {
     const double values[] = {0.0,
                              0.25,

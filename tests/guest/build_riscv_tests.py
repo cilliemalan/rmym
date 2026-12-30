@@ -16,8 +16,8 @@ import pathlib
 import subprocess
 import sys
 
-# The suites that cover what mym implements (BEH-ISA-001 to BEH-ISA-004,
-# IMP-INT-001), and the -march each needs. A suite may name the only tests of
+# The suites that cover what mym implements (BEH-ISA-001, BEH-ISA-002,
+# BEH-ISA-003, BEH-ISA-004, IMP-INT-001), and the -march each needs. A suite may name the only tests of
 # it that apply.
 BASE = "rv64gc"
 SUITES = {

@@ -14,7 +14,7 @@
 //       instruction it checks the trace record's address, instruction bits
 //       and privilege mode against Spike's, every register, CSR and memory
 //       change Spike logged against the machine, and that the trace reports
-//       no change Spike did not log (VER-DIFF-002, INT-DBG-004). The value of an
+//       no change Spike did not log (VER-DIFF-002, INT-DBG-004, IMP-TRACE-001). The value of an
 //       ignored CSR is not compared, and what the guest reads from one is
 //       replaced with what Spike read, so that the two stay in step
 //       (VER-DIFF-004). The best-effort parts of floating point (BEH-FP-005)

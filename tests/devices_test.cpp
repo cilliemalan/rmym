@@ -280,6 +280,7 @@ constexpr u64 plic_priority(unsigned source) {
 
 } // namespace
 
+// BEH-DEV-021: 31 sources, eight priority levels.
 TEST_F(PlicTest, RegistersAreWarl) {
     mym::Plic plic(&hart, 1);
     write(plic, plic_priority(10), 0xffff'ffff, 4);
@@ -324,6 +325,7 @@ TEST_F(PlicTest, RaisesTheLineOfEachContextThatWantsTheSource) {
     EXPECT_FALSE(hart.meip.load()) << "priority 0 never interrupts";
 }
 
+// BEH-DEV-021: sources are level-triggered.
 TEST_F(PlicTest, ClaimAndCompletion) {
     mym::Plic plic(&hart, 1);
     for (const unsigned source : {3u, 7u, 9u}) {
@@ -364,7 +366,7 @@ TEST_F(PlicTest, ClaimAndCompletion) {
     EXPECT_EQ(read(plic, plic_pending, 4), 0u);
 }
 
-// BEH-DEV-030: the UART's interrupt reaches the hart through the PLIC.
+// BEH-DEV-032: the UART's interrupts, which reach the hart through the PLIC.
 TEST_F(PlicTest, CarriesTheUartInterrupt) {
     mym::Plic plic(&hart, 1);
     mym::Uart uart;

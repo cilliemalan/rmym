@@ -1,8 +1,9 @@
 # mym
 
-RISC-V machine emulator in C++20. Milestone 1 of 4 is implemented: an M-mode
-RV64GC interpreter with its first devices, the C API and `mym run`. See
-`README.md` for the layout and build presets.
+RISC-V machine emulator in C++20. Milestones 1 and 2 of 4 are implemented: an
+RV64GC interpreter with M, S and U modes, Sv39 and PMP, its first devices, the
+C API, `mym run` and `mym serve`. It boots Linux. See `README.md` for the
+layout and build presets.
 
 `docs/spec` is the specification: behaviour, interface, implementation and
 verification, with a stable identifier on every requirement. `GLOSSARY.md`
@@ -16,6 +17,7 @@ cmake --preset debug && cmake --build --preset debug
 ./build/debug/bin/mymtest                               # all tests
 ./build/debug/bin/mymtest --gtest_filter='CApi.*'       # some tests
 python3 tests/cli_test.py build/debug/bin/mym           # command-line tests
+python3 tests/serve_test.py build/debug/bin/mym         # machine-process tests
 python3 scripts/requirement_coverage.py                 # requirements no test cites
 git ls-files '*.cpp' '*.hpp' '*.h' '*.c' | xargs clang-format -i
 git ls-files '*.cpp' | xargs clang-tidy -p build/debug
@@ -23,15 +25,24 @@ git ls-files '*.cpp' | xargs clang-tidy -p build/debug
 
 Run `mymtest` directly. ctest is deliberately not used.
 
-The guest tests (upstream riscv-tests, and every instruction compared with
-Spike) need a RISC-V Clang and a pinned Spike; `README.md` says how to run
-them. Run them after any change to the interpreter, CSRs or traps.
+The guest tests (upstream riscv-tests, the test kernel, and every instruction
+compared with Spike) need a RISC-V Clang and a pinned Spike; `README.md` says
+how to run them. Run them after any change to the interpreter, CSRs, traps,
+address translation or the trace. The Linux boot test is in
+`tests/guest/linux`; run it after a change to the privileged architecture or a
+device.
 
 ## Rules
 
 - Always work on `main`: commit directly to it. Do not create feature branches or
   pull requests.
-- `mym` uses only `include/mym/mym.h`. Never link it to `mymcore`.
+- `mym` uses only `include/mym/mym.h`. Never link it to `mymcore`. That
+  includes the control protocol in `src/cli`, which `mymtest` compiles in to
+  test: a source file added there must be added to `tests` too.
+- Every C API function that operates on a machine has a control-protocol
+  request, tabulated in `docs/spec/interface.md`. Add both together.
+- A value from the guest or from a protocol frame is checked before it is
+  converted to an enumeration or used as a size.
 - `mymtest` compiles `src/capi/capi.cpp` in and links `mymcore`. Never link it to
   `libmym` as well: that puts two copies of the core in one process. New C API
   source files must be added to both `src/capi` and `tests`.
@@ -46,7 +57,10 @@ them. Run them after any change to the interpreter, CSRs or traps.
 - Guest time comes only from retired instructions. Never read the host clock or
   any other host state that varies between runs on the guest's behalf.
 - Every guest-chosen address is checked against the memory map (`Bus`) before
-  it becomes a host address.
+  it becomes a host address. Virtual addresses are translated only in
+  `src/core/mmu.cpp`.
+- Code that changes `privilege`, `mstatus`, `satp` or a PMP register of a hart
+  other than through `csr_write` calls `Hart::context_changed` afterwards.
 - Unit tests must not assert the best-effort parts of floating point
   (BEH-FP-005): flags from arithmetic, NaN payloads, non-default rounding of
   arithmetic.

@@ -62,6 +62,10 @@ _Avoid_: ROM, binary, payload
 Why a slice ended and control returned to the frontend, such as budget exhausted, all harts idle, breakpoint, guest power-off, or fatal machine error.
 _Avoid_: Exit code, halt cause
 
+**Trace**:
+The record a machine keeps, when asked, of every retired instruction and every trap, with what each changed. The frontend collects it between slices.
+_Avoid_: Log, commit log (that is the reference simulator's)
+
 **Snapshot**:
 The complete state of a machine captured at a slice boundary, from which the machine can be restored. It never contains compiled code.
 _Avoid_: Save state, checkpoint, dump

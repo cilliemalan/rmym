@@ -32,7 +32,7 @@ A machine is created from a configuration that cannot change afterwards.
 | Block device | absent | Host file path and read-only flag, or absent. |
 
 Fields are added to the configuration structure in the milestone that
-implements them. Milestone 1 has the first five; a hart count other than 1, and
+implements them. So far it has the first five; a hart count other than 1, and
 `jit-forced`, are refused as unsupported.
 
 - **INT-CFG-001** The configuration is a versioned structure: its first field
@@ -51,10 +51,10 @@ Names are the C functions; each takes the machine as its first argument and
 returns a `mym_status` unless noted. `mym.h` is the reference for arguments and
 for what each status means.
 
-Implemented so far (milestone 1): lifecycle, running, the UART, registers, CSRs,
-memory, breakpoints and single-stepping. Still to come, with their milestones:
-`mym_machine_translate` and the trace (2), the input device, framebuffer and
-snapshots (4).
+Implemented so far (milestones 1 and 2): lifecycle, running, the UART,
+registers, CSRs, memory, translation, breakpoints, single-stepping and the
+trace. Still to come, in milestone 4: the input device, the framebuffer and
+snapshots.
 
 ### Lifecycle
 
@@ -121,7 +121,7 @@ snapshots (4).
 | `mym_machine_add_breakpoint` / `remove_breakpoint` | Breakpoint at a guest virtual address on a hart. |
 | `mym_machine_step` | Run one hart for one instruction. |
 | `mym_machine_set_trace` | Enable or disable the instruction trace. |
-| `mym_machine_trace_read` | Take trace records. |
+| `mym_machine_trace_read` | Take whole trace records, oldest first. |
 
 - **INT-DBG-001** Inspection operations are defined only while no slice is
   running.
@@ -140,9 +140,21 @@ snapshots (4).
 - **INT-DBG-004** A trace record describes one retired instruction or one trap:
   hart, program counter, instruction bits, privilege mode, and each integer
   register, floating-point register, CSR and memory location it changed, with
-  the new value. The format is specified with the differential tests that
-  consume it.
+  the new value. `mym.h` specifies the layout of a record. CSRs that are views
+  of another (`sstatus`, `sie`, `sip`, `fcsr`) are reported as the register
+  that holds the state, and the counters, which every instruction changes,
+  are not reported. A memory change is reported at the virtual address the
+  instruction stored to.
 - **INT-DBG-005** Enabling the trace must not change guest-visible behaviour.
+- **INT-DBG-009** Trace records accumulate inside the machine until the
+  frontend reads them (INT-DEV-001), whole records at a time. So that they
+  cannot grow without limit, a slice ends with the trace-full stop reason once
+  1 MiB of records is unread, and no slice makes progress until some are read.
+- **INT-DBG-010** `mym_machine_translate` translates as the hart would at that
+  moment for the stated kind of access (read, write or execute), using its
+  privilege mode, `mstatus`, page tables and PMP, and changes nothing. An
+  address whose access would fault is reported with its own status, not as an
+  invalid argument.
 - **INT-DBG-006** mym has no built-in debugger server. Source-level debugging
   from VS Code is provided by a separate executable that speaks the GDB remote
   protocol on one side and these operations on the other, to which VS Code's
@@ -217,8 +229,57 @@ snapshots (4).
 - **INT-PROTO-009** One machine process hosts exactly one machine. The create
   request may succeed once.
 - **INT-PROTO-010** The encoding uses no third-party serialisation format. The
-  payload layout of each message type is tabulated with its operation when the
-  protocol is implemented, and that table is part of this document.
+  payload layout of each message type is tabulated below, and that table is
+  part of this document.
+- **INT-PROTO-011** A payload may be at most 256 MiB; an image larger than that
+  is loaded in pieces. A frame that claims more is refused as soon as its
+  header arrives, and its payload is then passed over. A request may ask for at
+  most 16 MiB in one reply.
+- **INT-PROTO-012** When the machine is destroyed, or the handshake refused,
+  the machine process replies and then exits with status 0. It also exits with
+  status 0 when standard input closes, ending any slice in progress first.
+
+### Messages
+
+The protocol is version 1 and its magic value is `0x314d594d` (the bytes
+`MYM1`). A reply has the type and sequence number of its request, and its
+payload begins with a 32-bit `mym_status`. Fields are listed in order, with
+their widths in bits; *bytes* is the rest of the payload. A request whose
+payload has the wrong length for its type is answered with the
+invalid-argument status, an unknown type with unsupported, and anything but
+the handshake before the handshake, or anything that needs the machine when
+there is none, with invalid-state. On failure a reply carries its status and
+zeroes for fixed fields, and no bytes.
+
+| Type | Request | C function | Request payload | Reply after the status |
+|---|---|---|---|---|
+| 1 | Hello | (handshake) | magic 32, version 32 | magic 32, version 32, library version as text |
+| 2 | Create | `mym_machine_create` | hart count 32, instructions per tick 32, RAM MiB 64, tier policy 32, JIT threads 32 | |
+| 3 | Destroy | `mym_machine_destroy` | | |
+| 4 | Load ELF | `mym_machine_load_elf` | bytes | |
+| 5 | Load raw | `mym_machine_load_raw` | address 64, bytes | |
+| 6 | Set entry | `mym_machine_set_entry` | address 64 | |
+| 7 | Reset | `mym_machine_reset` | | |
+| 8 | Run | `mym_machine_run` | ticks 64 | stop reason 32, hart 32, exit code 32, zero 32, ticks 64 |
+| 9 | Request stop | `mym_machine_request_stop` | | |
+| 10 | UART write | `mym_machine_uart_write` | bytes | |
+| 11 | UART read | `mym_machine_uart_read` | capacity 32 | bytes |
+| 12 | Read register | `mym_machine_read_register` | hart 32, number 32 | value 64 |
+| 13 | Write register | `mym_machine_write_register` | hart 32, number 32, value 64 | |
+| 14 | Read CSR | `mym_machine_read_csr` | hart 32, address 32 | value 64 |
+| 15 | Write CSR | `mym_machine_write_csr` | hart 32, address 32, value 64 | |
+| 16 | Read memory | `mym_machine_read_memory` | address 64, size 32 | bytes |
+| 17 | Write memory | `mym_machine_write_memory` | address 64, bytes | |
+| 18 | Translate | `mym_machine_translate` | hart 32, access 32, address 64 | physical address 64 |
+| 19 | Add breakpoint | `mym_machine_add_breakpoint` | hart 32, zero 32, address 64 | |
+| 20 | Remove breakpoint | `mym_machine_remove_breakpoint` | hart 32, zero 32, address 64 | |
+| 21 | Step | `mym_machine_step` | hart 32 | as Run |
+| 22 | Set trace | `mym_machine_set_trace` | enabled 32 | |
+| 23 | Trace read | `mym_machine_trace_read` | capacity 32 | bytes: whole trace records |
+
+`mym_version` is answered by the handshake. `mym_status_string` and
+`mym_machine_config_init` operate on no machine and have no request: a
+frontend sends every field of the configuration.
 
 A frontend must assume the machine process may be compromised by its guest
 (BEH-SEC-001): it validates every length and value in a reply.

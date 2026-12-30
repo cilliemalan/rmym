@@ -100,6 +100,9 @@ jobs:
       - name: Command-line tests against the shared library
         if: matrix.preset != 'tsan'
         run: $PYTHON tests/cli_test.py ./build/${{ matrix.preset }}/bin/mym
+      - name: Machine-process tests against the shared library
+        if: matrix.preset != 'tsan'
+        run: $PYTHON tests/serve_test.py ./build/${{ matrix.preset }}/bin/mym
       - uses: actions/download-artifact@v8
         with:
           name: guests
@@ -115,5 +118,5 @@ jobs:
         if: matrix.name == 'Linux GCC'
         run: >
           $PYTHON scripts/requirement_coverage.py --check
-          --group BEH-ISA --group BEH-FP --group BEH-DET --group BEH-RUN
-          --group BEH-MEM --group INT-OP --group INT-RUN
+          --group BEH-ISA --group BEH-ARCH --group BEH-FP --group BEH-DET --group BEH-RUN
+          --group BEH-MEM --group INT-OP --group INT-RUN --group IMP-MEM --group IMP-TRACE

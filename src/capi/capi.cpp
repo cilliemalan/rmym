@@ -312,10 +312,20 @@ mym_status mym_machine_translate(mym_machine* machine, uint32_t hart, uint64_t a
     if (machine == nullptr || physical == nullptr) {
         return MYM_ERROR_INVALID_ARGUMENT;
     }
-    return guarded([&] {
-        *physical = machine->machine.translate(
-            hart, address, static_cast<mym::Access>(static_cast<mym::u8>(access)));
-    });
+    mym::Access kind = mym::Access::read;
+    switch (access) {
+    case MYM_ACCESS_READ:
+        break;
+    case MYM_ACCESS_WRITE:
+        kind = mym::Access::write;
+        break;
+    case MYM_ACCESS_EXECUTE:
+        kind = mym::Access::execute;
+        break;
+    default:
+        return MYM_ERROR_INVALID_ARGUMENT;
+    }
+    return guarded([&] { *physical = machine->machine.translate(hart, address, kind); });
 }
 
 mym_status mym_machine_set_trace(mym_machine* machine, int enabled) {

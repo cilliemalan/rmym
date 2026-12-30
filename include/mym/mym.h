@@ -311,7 +311,7 @@ MYM_API mym_status mym_machine_translate(mym_machine* machine, uint32_t hart, ui
 /* No record is longer than this. */
 #define MYM_TRACE_RECORD_MAX 4096u
 /* A slice ends with MYM_STOP_TRACE_FULL once this many bytes are unread. */
-#define MYM_TRACE_BUFFER_LIMIT (1024u * 1024u)
+#define MYM_TRACE_BUFFER_LIMIT 1048576u
 
 /* Turns the trace on (non-zero) or off (zero). */
 MYM_API mym_status mym_machine_set_trace(mym_machine* machine, int enabled);

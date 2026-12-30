@@ -124,6 +124,7 @@ TEST(Privilege, DelegatedExceptionsAreTakenInSupervisorMode) {
     EXPECT_NE(sstatus & status::sie, 0u);
 }
 
+// BEH-ARCH-010: what can be delegated, and what cannot.
 TEST(Privilege, MachineModeTrapsAreNeverDelegated) {
     Privileged m({rv::ebreak});
     m.machine.write_csr(0, csr::medeleg, ~u64{0});
@@ -134,6 +135,7 @@ TEST(Privilege, MachineModeTrapsAreNeverDelegated) {
         << "an M-mode environment call cannot be delegated";
 }
 
+// BEH-ARCH-011 for WFI; the rest is as the privileged specification has it.
 TEST(Privilege, PrivilegedInstructionsAreIllegalBelowTheirMode) {
     struct Case {
         mym::u32 word;
@@ -205,6 +207,7 @@ TEST(Privilege, SupervisorStatusIsAViewOfMachineStatus) {
 
 // --- Interrupts -----------------------------------------------------------------
 
+// BEH-ARCH-010: only the three supervisor interrupts can be delegated.
 TEST(Privilege, SupervisorInterruptEnablesFollowDelegation) {
     TestMachine m({nop()});
     m.machine.write_csr(0, csr::mie, ~u64{0});
@@ -326,8 +329,8 @@ TEST(Privilege, WaitJumpsToTheSupervisorTimerDeadline) {
 
 // --- Paging ---------------------------------------------------------------------
 
-// BEH-ARCH-005: there are no address-space identifiers. A mode other than
-// Bare or Sv39 leaves satp unchanged.
+// BEH-ARCH-005: there are no address-space identifiers. BEH-ARCH-009: a mode
+// other than Bare or Sv39 leaves satp unchanged.
 TEST(Paging, SatpAcceptsBareAndSv39Only) {
     TestMachine m({nop()});
     m.machine.write_csr(0, csr::satp, (u64{8} << 60) | (u64{0xffff} << 44) | 0x1234);
@@ -375,6 +378,7 @@ TEST(Paging, TranslatesSuperpages) {
     EXPECT_EQ(n.hart.mcause, cause::load_page_fault);
 }
 
+// IMP-MEM-007: data accesses may use another mode's translations than fetches.
 TEST(Paging, MachineModeIsNotTranslatedUnlessMprvSaysSo) {
     Privileged m({ld(a1, a0, 0), ld(a2, a3, 0)});
     PageTables pages = m.paged();
@@ -391,6 +395,7 @@ TEST(Paging, MachineModeIsNotTranslatedUnlessMprvSaysSo) {
 }
 
 TEST(Paging, FaultsReportTheCauseAndAddress) {
+    // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): ordered for reading.
     struct Case {
         const char* what;
         mym::u32 word;
@@ -472,6 +477,7 @@ TEST(Paging, AddressesMustBeCanonical) {
     EXPECT_EQ(m.hart.mtval, u64{1} << 39);
 }
 
+// BEH-ARCH-013, BEH-ARCH-014.
 TEST(Paging, PageTablesOutsideRamAreAnAccessFault) {
     Privileged m({ld(a1, a0, 0)});
     m.hart.satp = (u64{8} << 60) | (0x5000'0000 >> 12);
@@ -482,8 +488,8 @@ TEST(Paging, PageTablesOutsideRamAreAnAccessFault) {
     EXPECT_EQ(m.hart.mcause, cause::fetch_access) << "even the fetch cannot be translated";
 }
 
-// BEH-ARCH-001 under paging: an access may cross into a page mapped elsewhere,
-// and a fault in the second page stores nothing in the first.
+// BEH-ARCH-001 under paging: an access may cross into a page mapped elsewhere.
+// BEH-ARCH-013: a fault in the second page stores nothing in the first.
 TEST(Paging, MisalignedAccessCrossesPages) {
     Privileged m({sd(a1, a0, 0), ld(a2, a0, 0), sd(a1, a3, 0)});
     PageTables pages = m.paged();
@@ -520,7 +526,7 @@ TEST(Paging, SfenceMakesAChangedMappingVisible) {
 }
 
 // SUM is switched around every access an operating system makes to user
-// memory, so it must take effect without any flush.
+// memory, so it must take effect without any flush (IMP-MEM-007).
 TEST(Paging, SumTakesEffectAtOnce) {
     Privileged m({ld(a1, a0, 0), csrrc(zero, csr::sstatus, a3), ld(a2, a0, 0)});
     PageTables pages = m.paged();
@@ -535,7 +541,7 @@ TEST(Paging, SumTakesEffectAtOnce) {
     EXPECT_EQ(m.hart.mcause, cause::load_page_fault);
 }
 
-// INT-DBG: translation for a debugger, which changes nothing.
+// INT-DBG-010: translation for a debugger, which changes nothing.
 TEST(Paging, TranslateReportsWhatAnAccessWouldDo) {
     Privileged m({nop()});
     PageTables pages = m.paged();
@@ -549,12 +555,14 @@ TEST(Paging, TranslateReportsWhatAnAccessWouldDo) {
     EXPECT_THROW(m.machine.translate(0, mapped, Access::execute), mym::Error);
     EXPECT_THROW(m.machine.translate(0, mapped + 0x1000, Access::read), mym::Error);
     EXPECT_THROW(m.machine.translate(1, mapped, Access::read), mym::Error);
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): deliberate.
     EXPECT_THROW(m.machine.translate(0, mapped, static_cast<Access>(3)), mym::Error);
     EXPECT_EQ(m.hart.mcause, 0u);
 }
 
 // --- PMP ------------------------------------------------------------------------
 
+// BEH-ARCH-008.
 TEST(Pmp, WithNoEntriesOnlyMachineModeHasAccess) {
     TestMachine m({ld(a1, a0, 0), rv::mret});
     m.hart.mtvec = machine_handler;
@@ -567,6 +575,7 @@ TEST(Pmp, WithNoEntriesOnlyMachineModeHasAccess) {
     EXPECT_EQ(m.hart.mtval, ram_base);
 }
 
+// BEH-ARCH-008: 16 entries, and what their registers hold.
 TEST(Pmp, RegistersAreWarl) {
     TestMachine m({nop()});
     m.machine.write_csr(0, csr::pmpaddr0, ~u64{0});
@@ -635,6 +644,33 @@ TEST(Pmp, EntriesMatchByRangeAndTheLowestNumberedWins) {
     EXPECT_EQ(run(data_page + 0xffe, load_word), cause::load_access) << "across the boundary";
 }
 
+// IMP-MEM-006: a page that a PMP entry divides is never cached, so an access
+// to the open part does not open the rest.
+TEST(Pmp, APageDividedByAnEntryIsNeverCached) {
+    Privileged m({ld(a1, a0, 0x20), ld(a2, a0, 0x10), ld(a3, a0, 0x28), sd(a1, a0, 0x10)});
+    m.hart.pmpaddr[0] = (data_page + 0x10) >> 2; // eight bytes of the page, no access
+    m.hart.pmpaddr[1] = (data_page + 0x18) >> 2;
+    m.hart.pmpcfg[0] = 0;
+    m.hart.pmpcfg[1] = mym::pmp::a_tor;
+    m.hart.pmpaddr[2] = ~u64{0} >> 10;
+    m.hart.pmpcfg[2] = mym::pmp::a_napot | mym::pmp::r | mym::pmp::w | mym::pmp::x;
+    m.hart.context_changed();
+    m.write64(data_page + 0x20, 77);
+    m.hart.x[a0] = data_page;
+    m.enter(mode::supervisor);
+    m.step();
+    EXPECT_EQ(m.hart.x[a1], 77u);
+    m.step();
+    EXPECT_EQ(m.hart.mcause, cause::load_access);
+    EXPECT_EQ(m.hart.mtval, data_page + 0x10);
+    m.hart.mcause = 0;
+    m.enter(mode::supervisor);
+    m.hart.pc = ram_base + 8;
+    m.step(2);
+    EXPECT_EQ(m.hart.mcause, cause::store_access);
+}
+
+// BEH-ARCH-013: the walk reads page tables as S-mode.
 TEST(Pmp, GuardsPageTableWalks) {
     Privileged m({ld(a1, a0, 0)});
     PageTables pages = m.paged();

@@ -280,6 +280,7 @@ TEST(Interpreter, ExecutesAtomicMemoryOperations) {
     EXPECT_EQ(m.read64(ram_base + 0x100), 0xffff'ffff'0000'0005u);
 }
 
+// BEH-ARCH-014: atomics need RAM.
 TEST(Interpreter, AtomicsTrapWhenMisalignedOrOutsideRam) {
     TestMachine m({amo(0x00, 3, a2, a0, a1), amo(0x02, 2, a2, a0, 0)});
     m.hart.mtvec = trap_handler;

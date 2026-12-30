@@ -353,6 +353,7 @@ TEST(CApi, BreakpointsAndStep) {
     EXPECT_EQ(mym_machine_remove_breakpoint(nullptr, 0, ram_base), MYM_ERROR_INVALID_ARGUMENT);
 }
 
+// INT-DBG-010.
 TEST(CApi, Translate) {
     const CMachine m;
     uint64_t physical = 1;
@@ -375,15 +376,20 @@ TEST(CApi, Translate) {
 
     EXPECT_EQ(mym_machine_translate(m.machine, 1, ram_base, MYM_ACCESS_READ, &physical),
               MYM_ERROR_INVALID_ARGUMENT);
+    // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange): deliberate.
     EXPECT_EQ(mym_machine_translate(m.machine, 0, ram_base, static_cast<mym_access>(3), &physical),
               MYM_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(
+        mym_machine_translate(m.machine, 0, ram_base, static_cast<mym_access>(0x101), &physical),
+        MYM_ERROR_INVALID_ARGUMENT);
+    // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
     EXPECT_EQ(mym_machine_translate(m.machine, 0, ram_base, MYM_ACCESS_READ, nullptr),
               MYM_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(mym_machine_translate(nullptr, 0, ram_base, MYM_ACCESS_READ, &physical),
               MYM_ERROR_INVALID_ARGUMENT);
 }
 
-// INT-DBG-004: the layout of a trace record, as mym.h documents it.
+// INT-DBG-004, INT-DBG-009: the layout of a trace record, as mym.h documents it.
 TEST(CApi, Trace) {
     const CMachine m;
     m.load({li(a0, 9), spin()});
