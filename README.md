@@ -149,3 +149,9 @@ riscv-arch-test in [`tests/guest/act/exclusions.txt`](tests/guest/act/exclusions
 | Unit tests (googletest) | `tests` | `mymtest` |
 | Guest test runner | `tests/tools` | `mymharness` |
 | Guest test programs, the test kernel, scripts and exclusion lists | `tests/guest` | |
+
+## License
+
+mym is under the [MIT license](LICENSE). `rvmodel_macros.h`, `link.ld` and
+`sail.json` in `tests/guest/act/mym-rv64` are derived from riscv-arch-test and
+remain under its [BSD 3-Clause license](tests/guest/act/COPYING.BSD).
